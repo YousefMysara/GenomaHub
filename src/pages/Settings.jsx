@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { Plus, Edit2, Trash2, Globe, Phone, Mail, MapPin, Building2, GripVertical, ChevronUp, ChevronDown, UploadCloud } from 'lucide-react'
+import { Plus, Edit2, Trash2, Globe, Phone, Mail, MapPin, Building2, GripVertical, ChevronUp, ChevronDown, UploadCloud, FileText } from 'lucide-react'
 import Modal from '../components/Modal'
 import { supabase } from '../lib/supabase'
 
@@ -25,6 +25,8 @@ export default function Settings({ addToast }) {
   const [fxRates, setFxRates] = useState({ USD_to_EGP: '47.50', EUR_to_EGP: '51.20' })
   const [savingFx, setSavingFx] = useState(false)
   const [syncingCatalog, setSyncingCatalog] = useState(false)
+  const [paymentTerms, setPaymentTerms] = useState('Payment due within 30 days of invoice date.\nPlease remit wire transfer to: Genoma Diagnostic Solutions | Bank: Commercial International Bank (CIB) Egypt | Account: EGP-0102938475 | IBAN: EG380010000000000102938475')
+  const [savingTerms, setSavingTerms] = useState(false)
 
   const loadData = async () => {
     // Load Brands
@@ -50,6 +52,7 @@ export default function Settings({ addToast }) {
         sRates.forEach(r => {
           if (r.key === 'USD_to_EGP') rates.USD_to_EGP = r.value
           if (r.key === 'EUR_to_EGP') rates.EUR_to_EGP = r.value
+          if (r.key === 'payment_terms' && r.value) setPaymentTerms(r.value)
         })
         setFxRates(rates)
       }
@@ -202,6 +205,22 @@ export default function Settings({ addToast }) {
       addToast('Failed to save exchange rates', 'error')
     } finally {
       setSavingFx(false)
+    }
+  }
+
+  const handleSavePaymentTerms = async () => {
+    try {
+      setSavingTerms(true)
+      const { error } = await supabase.from('settings').upsert([
+        { key: 'payment_terms', value: paymentTerms }
+      ])
+      if (error) throw error
+      addToast('Invoice payment terms saved successfully')
+    } catch (err) {
+      console.error(err)
+      addToast('Failed to save payment terms', 'error')
+    } finally {
+      setSavingTerms(false)
     }
   }
 
@@ -461,6 +480,30 @@ export default function Settings({ addToast }) {
                 <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
                   <button className="btn btn-primary" onClick={handleSyncCatalog} disabled={syncingCatalog}>
                     {syncingCatalog ? 'Syncing Catalog...' : '🔁 Sync Catalog Prices'}
+                  </button>
+                </div>
+              </div>
+
+              <div style={{ borderTop: '1px solid var(--border-primary)', paddingTop: 20 }}>
+                <h3 className="section-title" style={{ fontSize: '1rem', display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12, border: 'none', padding: 0 }}>
+                  <FileText size={18} style={{ color: 'var(--primary-700)' }} /> Default Invoice Payment Terms & Banking
+                </h3>
+                <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', marginBottom: 16 }}>
+                  Configure the legal payment terms, due window, and remittance bank wire details printed at the bottom of generated PDF invoices.
+                </p>
+                <div className="form-group">
+                  <textarea
+                    className="form-input"
+                    rows={3}
+                    style={{ resize: 'vertical', fontFamily: 'inherit', width: '100%', lineHeight: 1.5 }}
+                    value={paymentTerms}
+                    onChange={e => setPaymentTerms(e.target.value)}
+                    placeholder="e.g. Payment due within 30 days..."
+                  />
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 12 }}>
+                  <button className="btn btn-primary" onClick={handleSavePaymentTerms} disabled={savingTerms}>
+                    {savingTerms ? 'Saving...' : 'Save Payment Terms'}
                   </button>
                 </div>
               </div>

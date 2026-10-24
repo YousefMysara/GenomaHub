@@ -14,10 +14,11 @@ CREATE TABLE IF NOT EXISTS public.settings (
 -- Disable Row Level Security on settings to ensure instant global configuration without authentication friction
 ALTER TABLE public.settings DISABLE ROW LEVEL SECURITY;
 
--- Insert default exchange rates if they don't exist
+-- Insert default settings if they don't exist
 INSERT INTO public.settings (key, value) VALUES 
 ('USD_to_EGP', '47.50'),
-('EUR_to_EGP', '51.20')
+('EUR_to_EGP', '51.20'),
+('payment_terms', 'Payment due within 30 days of invoice date.\nPlease remit wire transfer to: Genoma Diagnostic Solutions | Bank: Commercial International Bank (CIB) Egypt | Account: EGP-0102938475 | IBAN: EG380010000000000102938475')
 ON CONFLICT (key) DO NOTHING;
 
 -- Add FX Shield columns to products

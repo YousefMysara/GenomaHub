@@ -8,11 +8,12 @@
  * - Finalize flow deducts stock, sets status to Sold, and updates Location to "Sold to: [Organization]".
  */
 import { useState, useEffect, Fragment } from 'react'
-import { FileText, Plus, Search, CheckCircle, Trash2, Package, Eye, Edit } from 'lucide-react'
+import { FileText, Plus, Search, CheckCircle, Trash2, Package, Eye, Edit, Download } from 'lucide-react'
 import Modal from '../components/Modal'
 import InvoiceDetailsModal from '../components/InvoiceDetailsModal'
 import { supabase } from '../lib/supabase'
 import { useLocation } from 'react-router-dom'
+import { generateInvoicePDF } from '../lib/generateInvoicePDF'
 
 export default function Invoices({ addToast }) {
   const [invoices, setInvoices] = useState([])
@@ -26,7 +27,7 @@ export default function Invoices({ addToast }) {
 
   useEffect(() => {
     if (location.state?.openInvoice) {
-      setShowDetails(location.state.openInvoice)
+      viewDetails(location.state.openInvoice)
       // Clear state so it doesn't re-open on refresh
       window.history.replaceState({}, document.title)
     }
@@ -135,9 +136,92 @@ export default function Invoices({ addToast }) {
     }
   }
 
+  const getEnrichedInvoice = async (invoice) => {
+    const { data: lines } = await supabase
+      .from('invoice_items')
+      .select('*, products(name, item_code, item_type), inventory(lot_number, serial_number, expiry_date)')
+      .eq('invoice_id', invoice.id)
+
+    let clientData = null
+    let contactData = null
+
+    if (invoice.client_id) {
+      const { data: c } = await supabase
+        .from('clients')
+        .select('name, address, email, phone')
+        .eq('id', invoice.client_id)
+        .maybeSingle()
+      clientData = c
+
+      const { data: primary } = await supabase
+        .from('contacts')
+        .select('first_name, last_name, email, phone')
+        .eq('client_id', invoice.client_id)
+        .eq('is_primary', true)
+        .maybeSingle()
+      
+      if (primary) {
+        contactData = primary
+      } else {
+        const { data: anyContact } = await supabase
+          .from('contacts')
+          .select('first_name, last_name, email, phone')
+          .eq('client_id', invoice.client_id)
+          .limit(1)
+          .maybeSingle()
+        contactData = anyContact
+      }
+    }
+
+    let paymentTerms = null
+    try {
+      const { data: pt } = await supabase
+        .from('settings')
+        .select('value')
+        .eq('key', 'payment_terms')
+        .maybeSingle()
+      if (pt?.value) paymentTerms = pt.value
+    } catch (err) {
+      console.error('Failed to load payment terms:', err)
+    }
+
+    return {
+      ...invoice,
+      client_name: clientData?.name || invoice.client?.name || 'Customer',
+      address: clientData?.address || '',
+      client_email: clientData?.email || '',
+      client_phone: clientData?.phone || '',
+      contact_person: contactData ? `${contactData.first_name || ''} ${contactData.last_name || ''}`.trim() : '',
+      contact_email: contactData?.email || '',
+      contact_phone: contactData?.phone || '',
+      payment_terms: paymentTerms,
+      lineItems: (lines || []).map(li => ({
+        ...li,
+        product_name: li.products?.name,
+        item_code: li.products?.item_code,
+        item_type: li.products?.item_type,
+        lot_number: li.inventory?.lot_number,
+        serial_number: li.inventory?.serial_number,
+        expiry_date: li.inventory?.expiry_date,
+      }))
+    }
+  }
+
   const viewDetails = async (invoice) => {
-    const { data: lines } = await supabase.from('invoice_items').select('*, products(name, item_code, item_type), inventory(lot_number, serial_number)').eq('invoice_id', invoice.id)
-    setShowDetails({ ...invoice, lineItems: lines || [] })
+    const enriched = await getEnrichedInvoice(invoice)
+    setShowDetails(enriched)
+  }
+
+  const quickDownload = async (invoice) => {
+    try {
+      addToast('Generating Invoice PDF...')
+      const enriched = await getEnrichedInvoice(invoice)
+      await generateInvoicePDF(enriched)
+      addToast(`Downloaded ${invoice.invoice_number}.pdf`)
+    } catch (err) {
+      console.error('Invoice PDF error:', err)
+      addToast('Failed to generate PDF', 'error')
+    }
   }
 
   // --- Invoice Builder ---
@@ -296,6 +380,7 @@ export default function Invoices({ addToast }) {
                 <td>
                   <div className="actions-cell" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                     <button onClick={() => viewDetails(inv)} title="View Details" className="btn-icon" style={{ padding: 4 }}><Eye size={15} /></button>
+                    <button onClick={() => quickDownload(inv)} title="Download PDF" className="btn-icon" style={{ padding: 4 }}><Download size={14} /></button>
                     {inv.status === 'Draft' && (
                       <>
                         <button onClick={() => openEdit(inv)} title="Edit Draft" className="btn-icon" style={{ color: 'var(--text-secondary)', padding: 4 }}><Edit size={14} /></button>
