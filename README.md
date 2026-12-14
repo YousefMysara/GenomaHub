@@ -1,60 +1,54 @@
 # GenomaHub
 
-GenomaHub is a comprehensive, full-stack Quotation & Inventory Management System tailored for medical and laboratory equipment suppliers. It manages the distinct lifecycles of both capital equipment (like analyzers) and consumable kits (like reagents), tracking stock levels, handling client CRM, and generating branded PDF quotations.
+GenomaHub is a Quotation, Inventory, Invoicing & CRM Management System tailored for medical and laboratory equipment suppliers. It manages the distinct lifecycles of capital equipment (instruments/analyzers) and consumable kits/reagents, tracks batch/serial stock levels, manages client organizations and sales pipelines, and generates branded PDF quotations and invoices.
 
 ## Features
 
-- **Dashboard**: High-level KPI monitoring, stock value aggregations, category distributions, and quick alerts.
-- **Product Catalog**: Manage the master list of all equipment and consumables. Supports variable data based on item type (e.g., storage conditions for kits, serials for equipment).
-- **Inventory Management**: Real-time stock tracking with color-coded reorder thresholds, lot/serial number logging, and expiry date warnings.
-- **Quotations**: A complete quote builder supporting multiple line items, subtotaling, proportional discounts, and branded client-side **PDF Generation**.
-- **Clients**: A mini-CRM tracking medical facilities, their contact info, and quotation histories.
-- **Alerts & Analytics**: Dedicated views for low stock items, expiring kits (30/60/90-day color coding), and total stock valuation.
+- **Dashboard**: KPI monitoring, stock value aggregations, category distributions, low-stock/expiry previews, and recent quotations.
+- **Product Catalog**: Master equipment and consumables catalog with FX Shield multi-currency pricing (EGP, USD, EUR), reorder thresholds, and compatible accessories linking.
+- **Inventory Management**: Master/batch stock ledger tracking lot numbers, serial numbers, expiry dates, and soft-removal audit reasons.
+- **Quotations**: Quote builder with client/contact mapping, per-line and global discounts, status workflows, Convert-to-Invoice handoff, and branded PDF generation.
+- **Invoices**: Draft & Finalized invoicing tied to physical inventory batches, with atomic stock deduction via the `finalize_invoice` Supabase RPC and branded Tax Invoice PDFs.
+- **Sales Pipeline**: Kanban and table deal management with customizable stages, activity timeline, and quote/invoice linking.
+- **Organizations (CRM)**: Hospitals, laboratories, and research centers with contact management and linked quote/invoice histories.
+- **Alerts & Analytics**: Low-stock deficits, 30/60/90-day expiry warnings, and EGP stock valuation analytics.
+- **Settings**: Brand manager (with logo upload to Supabase Storage), pipeline stage editor, FX exchange rates, bulk catalog FX sync, and invoice payment terms.
 
 ## Technology Stack
 
-- **Frontend**: React (Vite), React Router DOM
-- **Design System**: Custom CSS variables providing a modern, white/light theme with Crimson Red (`#B91C1C`) brand accents and glassmorphic elements. All styling is self-contained without external CSS frameworks like Tailwind.
-- **Backend API**: Express.js
-- **Database**: SQLite (via `better-sqlite3`), running locally with zero configuration via the `genomahub.db` file.
-- **PDF Generation**: `jspdf` and `jspdf-autotable`
-- **Charting**: `recharts` for visual data representation.
-- **Icons**: `lucide-react`
-
-## Project Architecture
-
-The project acts as a single full-stack monorepo during development:
-- `src/` - Contains all React frontend code (Components, Pages, App.jsx, CSS).
-- `server/` - Contains the Express backend API and SQLite database configuration:
-  - `server/db.js` - SQLite schema initialization (Tables: `products`, `inventory`, `clients`, `quotations`, `quote_line_items`).
-  - `server/index.js` - Express main entry point.
-  - `server/routes/` - Dedicated API routers for each entity type.
-  - `server/seed.js` - Database initialization script with realistic mock data.
-- `vite.config.js` - Configures Vite to proxy `/api` requests to the Express backend running on port 3001.
+- **Frontend**: React 18, TypeScript, Vite, React Router DOM
+- **Backend & Database**: Supabase (PostgreSQL, Storage, RPC)
+- **PDF Generation**: `jspdf`, `jspdf-autotable`, and `pdf-lib` (vector letterhead overlay)
+- **Charting & Icons**: `recharts`, `lucide-react`
+- **Quality & Testing**: ESLint, Prettier, Vitest, React Testing Library
 
 ## Getting Started
 
 ### Prerequisites
+
 - Node.js (v18+ recommended)
 - npm
+- A configured Supabase project (see [supabase_schema.sql](supabase_schema.sql) and [supabase_update.sql](supabase_update.sql))
 
-### Installation & Setup
+### Installation & Scripts
 
 1. **Install dependencies:**
-   \`\`\`bash
+   ```bash
    npm install
-   \`\`\`
+   ```
 
-2. **Seed the database:**
-   This will initialize `server/genomahub.db` and populate it with sample products, clients, and inventory data.
-   \`\`\`bash
-   npm run seed
-   \`\`\`
+2. **Configure environment variables:**
+   Create `.env` with your `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`.
 
-3. **Start the development servers:**
-   This command uses `concurrently` to run both the Vite frontend server and Express backend server simultaneously.
-   \`\`\`bash
+3. **Run development server:**
+   ```bash
    npm run dev
-   \`\`\`
+   ```
 
-4. Open `http://localhost:5173` in your browser.
+4. **Verify types, lint, tests, and production build:**
+   ```bash
+   npm run typecheck
+   npm run lint
+   npm test
+   npm run build
+   ```
