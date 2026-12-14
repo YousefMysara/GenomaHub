@@ -1,7 +1,24 @@
+import { useState } from 'react'
 import Modal from './Modal'
+import { CheckCircle, Trash2, Edit, Download, Loader } from 'lucide-react'
+import { generateInvoicePDF } from '../lib/generateInvoicePDF'
 
-export default function InvoiceDetailsModal({ showDetails, onClose }) {
+export default function InvoiceDetailsModal({ showDetails, onClose, onFinalize, onEdit, onDelete }) {
+  const [downloading, setDownloading] = useState(false)
+
   if (!showDetails) return null
+
+  const handleDownload = async () => {
+    setDownloading(true)
+    try {
+      await generateInvoicePDF(showDetails)
+    } catch (err) {
+      console.error('Invoice PDF generation failed:', err)
+      alert('Failed to generate Invoice PDF. Please check the console for details.')
+    } finally {
+      setDownloading(false)
+    }
+  }
 
   return (
     <Modal isOpen={!!showDetails} onClose={onClose} title={`Invoice ${showDetails?.invoice_number || ''}`} wide>
@@ -10,6 +27,11 @@ export default function InvoiceDetailsModal({ showDetails, onClose }) {
           <div>
             <div style={{ fontSize: '0.78rem', color: 'var(--text-tertiary)', textTransform: 'uppercase', fontWeight: 700, marginBottom: 4 }}>Billed To (Organization)</div>
             <div style={{ fontWeight: 600, color: 'var(--text-primary)', fontSize: '1.1rem' }}>{showDetails.client?.name || showDetails.client_name}</div>
+            {showDetails.contact_person && <div style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', marginTop: 2 }}>Attn: {showDetails.contact_person}</div>}
+            {showDetails.address && <div style={{ fontSize: '0.8rem', color: 'var(--text-tertiary)', marginTop: 2 }}>{showDetails.address}</div>}
+            {(showDetails.contact_email || showDetails.client_email) && (
+              <div style={{ fontSize: '0.8rem', color: 'var(--text-tertiary)', marginTop: 2 }}>{showDetails.contact_email || showDetails.client_email}</div>
+            )}
           </div>
           <div style={{ textAlign: 'right' }}>
             <span className={`badge ${showDetails.status === 'Finalized' ? 'badge-success' : 'badge-warning'}`} style={{ fontSize: '0.85rem', padding: '6px 16px' }}>
@@ -68,8 +90,36 @@ export default function InvoiceDetailsModal({ showDetails, onClose }) {
           </div>
         </div>
       </div>
-      <div className="modal-footer">
-        <button className="btn btn-secondary" onClick={onClose}>Close</button>
+      <div className="modal-footer" style={{ display: 'flex', justifyContent: 'space-between', width: '100%' }}>
+        <div style={{ display: 'flex', gap: 8 }}>
+          {showDetails.status === 'Draft' && onDelete && onEdit && (
+            <>
+              <button className="btn" style={{ background: 'var(--status-danger-bg, #fee2e2)', color: 'var(--status-danger-text, #b91c1c)', border: '1px solid var(--status-danger-border, #fecaca)', display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600 }} onClick={() => onDelete(showDetails)}>
+                <Trash2 size={14} /> Delete Draft
+              </button>
+              <button className="btn btn-secondary" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }} onClick={() => onEdit(showDetails)}>
+                <Edit size={14} /> Edit Invoice
+              </button>
+            </>
+          )}
+        </div>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button 
+            className="btn btn-secondary" 
+            onClick={handleDownload} 
+            disabled={downloading}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+          >
+            {downloading ? <Loader size={14} style={{ animation: 'spin 1s linear infinite' }} /> : <Download size={14} />}
+            {downloading ? 'Generating...' : 'Download PDF'}
+          </button>
+          {showDetails.status === 'Draft' && onFinalize && (
+            <button className="btn" style={{ background: '#22c55e', color: '#fff', border: '1px solid #16a34a', display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600 }} onClick={() => onFinalize(showDetails)}>
+              <CheckCircle size={14} /> Finalize Invoice
+            </button>
+          )}
+          <button className="btn btn-secondary" onClick={onClose}>Close</button>
+        </div>
       </div>
     </Modal>
   )
