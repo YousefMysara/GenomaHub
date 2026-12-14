@@ -1,15 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Plus, Search, CheckCircle, Trash2, Package, Eye, Edit, Download, RefreshCw } from 'lucide-react'
+import { Plus, CheckCircle, Trash2, Package, Eye, Edit, Download, RefreshCw } from 'lucide-react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import Modal from '../components/Modal'
 import ConfirmModal from '../components/ConfirmModal'
+import SearchInput from '../components/SearchInput'
+import { TableSkeletonRows } from '../components/Skeleton'
 import InvoiceDetailsModal from '../components/InvoiceDetailsModal'
 import { supabase } from '../lib/supabase'
 import { useToast } from '../contexts/useToast'
 import { generateInvoicePDF } from '../lib/generateInvoicePDF'
 import { fetchEnrichedInvoice } from '../services/enrichment'
 import { generateInvoiceNumber } from '../lib/formatters'
-import type { Contact, InventoryBatch, Invoice, Product, Quotation } from '../types/models'
+import { linkInvoiceToLead } from '../services/pipelineService'
+import {
+  DEFAULT_TAXONOMY,
+  getTypeBadgeClass,
+  isSerialTrackedType,
+  parseTaxonomyFromSetting,
+  type CatalogTaxonomy,
+} from '../lib/taxonomy'
+import type { Contact, InventoryBatch, Invoice, Lead, Product, Quotation } from '../types/models'
 
 type ContactOption = Pick<Contact, 'id' | 'first_name' | 'last_name' | 'client_id'> & {
   clients?: { name?: string } | Array<{ name?: string }> | null
@@ -57,6 +67,7 @@ export default function Invoices() {
   const [form, setForm] = useState({ contact_id: '', notes: '' })
   const [lineItems, setLineItems] = useState<DraftLineItem[]>([])
   const [editingInvoice, setEditingInvoice] = useState<Invoice | null>(null)
+  const [linkedLeadId, setLinkedLeadId] = useState<string | null>(null)
   const [quotedHint, setQuotedHint] = useState<string | null>(null)
 
   const [deletingInvoice, setDeletingInvoice] = useState<Invoice | null>(null)
@@ -66,6 +77,7 @@ export default function Invoices() {
 
   const [productSearch, setProductSearch] = useState('')
   const [showProductDropdown, setShowProductDropdown] = useState(false)
+  const [taxonomy, setTaxonomy] = useState<CatalogTaxonomy>(DEFAULT_TAXONOMY)
   const dropdownRef = useRef<HTMLDivElement>(null)
 
   const fetchInvoices = useCallback(async (showSpinner = false) => {
@@ -87,15 +99,20 @@ export default function Invoices() {
   const fetchFormData = useCallback(async (): Promise<{
     contacts: ContactOption[]
     products: ProductWithBatches[]
+    taxonomy: CatalogTaxonomy
   }> => {
-    const [cRes, pRes, bRes] = await Promise.all([
+    const [cRes, pRes, bRes, sRes] = await Promise.all([
       supabase
         .from('contacts')
         .select('id, first_name, last_name, client_id, clients(name)')
         .order('first_name'),
       supabase.from('products').select('*, brands(name)').order('name'),
       supabase.from('inventory').select('*').eq('status', 'Available'),
+      supabase.from('settings').select('value').eq('key', 'catalog_taxonomy').maybeSingle(),
     ])
+
+    const activeTaxonomy = parseTaxonomyFromSetting(sRes.data?.value)
+    setTaxonomy(activeTaxonomy)
 
     const loadedContacts = (cRes.data || []) as unknown as ContactOption[]
     setContacts(loadedContacts)
@@ -108,7 +125,7 @@ export default function Invoices() {
     }))
     setAllProducts(enrichedProducts)
 
-    return { contacts: loadedContacts, products: enrichedProducts }
+    return { contacts: loadedContacts, products: enrichedProducts, taxonomy: activeTaxonomy }
   }, [])
 
   useEffect(() => {
@@ -134,29 +151,43 @@ export default function Invoices() {
   )
 
   useEffect(() => {
-    const state = location.state as { openInvoice?: Invoice; fromQuote?: Quotation } | null
+    const state = location.state as {
+      openInvoice?: Invoice
+      fromQuote?: Quotation
+      fromLead?: Lead
+    } | null
     if (state?.openInvoice) {
       const targetInv = state.openInvoice
       void Promise.resolve().then(() => {
         void viewDetails(targetInv)
         navigate(location.pathname, { replace: true, state: {} })
       })
-    } else if (state?.fromQuote) {
+    } else if (state?.fromQuote || state?.fromLead) {
       const quote = state.fromQuote
+      const lead = state.fromLead
       navigate(location.pathname, { replace: true, state: {} })
       void (async () => {
         const { contacts: loadedContacts } = await fetchFormData()
         setEditingInvoice(null)
+        setLinkedLeadId(lead?.id || null)
         const matchedContact =
-          loadedContacts.find((c) => c.id === quote.contact_id) ||
-          loadedContacts.find((c) => c.client_id === quote.client_id)
+          loadedContacts.find((c) => c.id === (lead?.contact_id || quote?.contact_id)) ||
+          loadedContacts.find((c) => c.client_id === (lead?.client_id || quote?.client_id))
         setForm({
           contact_id: matchedContact?.id || '',
-          notes: `Converted from ${quote.quote_number}`,
+          notes: quote
+            ? `Converted from ${quote.quote_number}${lead ? ` (${lead.title})` : ''}`
+            : lead
+              ? `Deal: ${lead.title}`
+              : '',
         })
         setLineItems([])
         setQuotedHint(
-          `Quote ${quote.quote_number} loaded — select physical inventory batches below for the quoted items.`
+          quote
+            ? `Quote ${quote.quote_number} loaded — select physical inventory batches below.`
+            : lead
+              ? `Deal "${lead.title}" loaded — select physical inventory batches below.`
+              : null
         )
         setProductSearch('')
         setShowProductDropdown(false)
@@ -167,6 +198,7 @@ export default function Invoices() {
 
   const openCreate = () => {
     setEditingInvoice(null)
+    setLinkedLeadId(null)
     setQuotedHint(null)
     setForm({ contact_id: '', notes: '' })
     setLineItems([])
@@ -179,7 +211,7 @@ export default function Invoices() {
   const openEdit = async (invoice: Invoice) => {
     setEditingInvoice(invoice)
     setQuotedHint(null)
-    const [{ contacts: loadedContacts }, { data: lines }] = await Promise.all([
+    const [{ contacts: loadedContacts, taxonomy: activeTaxonomy }, { data: lines }] = await Promise.all([
       fetchFormData(),
       supabase
         .from('invoice_items')
@@ -202,7 +234,7 @@ export default function Invoices() {
         item_type: li.products?.item_type || 'Kit',
         batch_id: li.inventory_id,
         lot_or_serial:
-          li.products?.item_type === 'Instrument'
+          isSerialTrackedType(li.products?.item_type, activeTaxonomy)
             ? `SN: ${li.inventory?.serial_number || 'N/A'}`
             : `LOT: ${li.inventory?.lot_number || 'N/A'}`,
         // Draft invoices haven't deducted inventory yet, so max_qty is the actual available batch quantity
@@ -283,11 +315,11 @@ export default function Invoices() {
         item_type: product.item_type,
         batch_id: batch.id,
         lot_or_serial:
-          product.item_type === 'Instrument'
+          isSerialTrackedType(product.item_type, taxonomy)
             ? `SN: ${batch.serial_number || 'N/A'}`
             : `LOT: ${batch.lot_number || 'N/A'}`,
         max_qty: batch.quantity,
-        quantity: product.item_type === 'Instrument' ? 1 : batch.quantity,
+        quantity: isSerialTrackedType(product.item_type, taxonomy) ? 1 : batch.quantity,
         unit_price: product.base_price || 0,
       },
     ])
@@ -392,6 +424,11 @@ export default function Invoices() {
         const { error: itemErr } = await supabase.from('invoice_items').insert(items)
         if (itemErr) throw itemErr
 
+        if (linkedLeadId) {
+          await linkInvoiceToLead(linkedLeadId, inv.id, invoiceNumber)
+          setLinkedLeadId(null)
+        }
+
         addToast(`Invoice ${invoiceNumber} created as Draft`)
       }
 
@@ -485,15 +522,12 @@ export default function Invoices() {
           alignItems: 'center',
         }}
       >
-        <div className="table-search">
-          <Search size={16} />
-          <input
-            placeholder="Search invoices..."
-            aria-label="Search invoices"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-        </div>
+        <SearchInput
+          placeholder="Search invoices..."
+          ariaLabel="Search invoices"
+          value={search}
+          onChange={setSearch}
+        />
         <div className="filters-row">
           {['All', 'Draft', 'Finalized'].map((s) => (
             <button
@@ -522,14 +556,7 @@ export default function Invoices() {
           </thead>
           <tbody>
             {loading ? (
-              <tr>
-                <td
-                  colSpan={6}
-                  style={{ textAlign: 'center', padding: 'var(--space-2xl)', color: 'var(--text-tertiary)' }}
-                >
-                  Loading invoices...
-                </td>
-              </tr>
+              <TableSkeletonRows rows={6} cols={6} />
             ) : filtered.length === 0 ? (
               <tr>
                 <td
@@ -635,6 +662,7 @@ export default function Invoices() {
 
       <InvoiceDetailsModal
         showDetails={showDetails}
+        taxonomy={taxonomy}
         onClose={() => setShowDetails(null)}
         onFinalize={(inv) => {
           setShowDetails(null)
@@ -778,13 +806,7 @@ export default function Invoices() {
                           </span>
                         </span>
                         <span
-                          className={`badge ${
-                            p.item_type === 'Instrument'
-                              ? 'badge-equipment'
-                              : p.item_type === 'Kit'
-                                ? 'badge-kit'
-                                : 'badge-info'
-                          }`}
+                          className={`badge ${getTypeBadgeClass(p.item_type, taxonomy)}`}
                           style={{ fontSize: '0.65rem', padding: '2px 8px' }}
                         >
                           {p.item_type}
@@ -811,7 +833,7 @@ export default function Invoices() {
                           onClick={() => addLineItem(p, batch)}
                         >
                           <span style={{ fontFamily: 'var(--font-mono)' }}>
-                            {p.item_type === 'Instrument'
+                            {isSerialTrackedType(p.item_type, taxonomy)
                               ? `SN: ${batch.serial_number || 'N/A'}`
                               : `LOT: ${batch.lot_number || 'N/A'}`}{' '}
                             <span style={{ color: 'var(--text-tertiary)', marginLeft: 8 }}>
@@ -890,7 +912,7 @@ export default function Invoices() {
                         min="1"
                         max={line.max_qty}
                         value={line.quantity}
-                        disabled={line.item_type === 'Instrument'}
+                        disabled={isSerialTrackedType(line.item_type, taxonomy)}
                         onChange={(e) => updateLineQty(idx, e.target.value)}
                         style={{
                           width: 56,

@@ -4,6 +4,7 @@ import Modal from './Modal'
 import { generateQuotePDF } from '../lib/generateQuotePDF'
 import { useToast } from '../contexts/useToast'
 import { formatDateLabel } from '../lib/formatters'
+import { DEFAULT_TAXONOMY, getTypeBadgeClass, type CatalogTaxonomy } from '../lib/taxonomy'
 import type { Quotation } from '../types/models'
 
 interface QuoteDetailsModalProps {
@@ -12,6 +13,7 @@ interface QuoteDetailsModalProps {
   onUpdateStatus?: (id: string, status: string) => void
   onEditDraft?: (quote: Quotation) => void
   onConvertToInvoice?: (quote: Quotation) => void
+  taxonomy?: CatalogTaxonomy
 }
 
 export default function QuoteDetailsModal({
@@ -20,6 +22,7 @@ export default function QuoteDetailsModal({
   onUpdateStatus,
   onEditDraft,
   onConvertToInvoice,
+  taxonomy = DEFAULT_TAXONOMY,
 }: QuoteDetailsModalProps) {
   const [downloading, setDownloading] = useState(false)
   const { addToast } = useToast()
@@ -128,7 +131,7 @@ export default function QuoteDetailsModal({
                   </td>
                   <td>
                     <span
-                      className={`badge ${li.item_type === 'Instrument' ? 'badge-equipment' : 'badge-kit'}`}
+                      className={`badge ${getTypeBadgeClass(li.item_type, taxonomy)}`}
                     >
                       {li.item_type || 'Product'}
                     </span>

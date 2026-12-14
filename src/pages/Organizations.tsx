@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Building2, Users, MapPin, Plus, Search, RefreshCw } from 'lucide-react'
+import { Building2, Users, MapPin, Plus, RefreshCw } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import Modal from '../components/Modal'
+import SearchInput from '../components/SearchInput'
+import { CardsSkeleton } from '../components/Skeleton'
 import { supabase } from '../lib/supabase'
 import { useToast } from '../contexts/useToast'
 import { useDebounce } from '../hooks/useDebounce'
@@ -111,15 +113,12 @@ export default function Organizations() {
           alignItems: 'center',
         }}
       >
-        <div className="table-search">
-          <Search size={16} />
-          <input
-            placeholder="Search organizations..."
-            aria-label="Search organizations"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-        </div>
+        <SearchInput
+          placeholder="Search organizations..."
+          ariaLabel="Search organizations"
+          value={search}
+          onChange={setSearch}
+        />
         <div className="filters-row">
           {ORG_TYPE_FILTERS.map((t) => (
             <button
@@ -142,9 +141,7 @@ export default function Organizations() {
         }}
       >
         {loading ? (
-          <div className="empty-state" style={{ gridColumn: '1 / -1' }}>
-            <p>Loading organizations...</p>
-          </div>
+          <CardsSkeleton count={6} />
         ) : orgs.length === 0 ? (
           <div className="empty-state" style={{ gridColumn: '1 / -1' }}>
             <Building2 size={48} />

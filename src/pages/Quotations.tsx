@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   FileText,
   Plus,
-  Search,
   Eye,
   Trash2,
   Download,
@@ -15,6 +14,8 @@ import {
 import { useLocation, useNavigate } from 'react-router-dom'
 import Modal from '../components/Modal'
 import ConfirmModal from '../components/ConfirmModal'
+import SearchInput from '../components/SearchInput'
+import { TableSkeletonRows } from '../components/Skeleton'
 import QuoteDetailsModal from '../components/QuoteDetailsModal'
 import { supabase } from '../lib/supabase'
 import { useToast } from '../contexts/useToast'
@@ -23,7 +24,8 @@ import { fetchEnrichedQuote } from '../services/enrichment'
 import { DEFAULT_QUOTE_TERMS } from '../lib/taxonomy'
 import { calculateLineTotal, calculateQuoteTotals } from '../lib/fx'
 import { formatDateLabel, generateQuoteNumber } from '../lib/formatters'
-import type { Contact, Product, Quotation, QuoteLineItem } from '../types/models'
+import { linkQuoteToLead } from '../services/pipelineService'
+import type { Contact, Lead, Product, Quotation, QuoteLineItem } from '../types/models'
 
 type ContactOption = Pick<Contact, 'id' | 'first_name' | 'last_name' | 'client_id'> & {
   clients?: { name?: string } | Array<{ name?: string }> | null
@@ -66,6 +68,7 @@ export default function Quotations() {
   const [showBuilder, setShowBuilder] = useState(false)
   const [showDetails, setShowDetails] = useState<Quotation | null>(null)
   const [editingQuoteId, setEditingQuoteId] = useState<string | null>(null)
+  const [linkedLeadId, setLinkedLeadId] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
 
   const [deletingQuote, setDeletingQuote] = useState<Quotation | null>(null)
@@ -151,7 +154,7 @@ export default function Quotations() {
   )
 
   useEffect(() => {
-    const state = location.state as { openQuote?: Quotation } | null
+    const state = location.state as { openQuote?: Quotation; fromLead?: Lead } | null
     if (state?.openQuote) {
       const targetQuote = state.openQuote
       void Promise.resolve().then(() => {
@@ -160,6 +163,20 @@ export default function Quotations() {
         } else {
           void viewDetails(targetQuote.id)
         }
+        navigate(location.pathname, { replace: true, state: {} })
+      })
+    } else if (state?.fromLead) {
+      const lead = state.fromLead
+      void Promise.resolve().then(() => {
+        setEditingQuoteId(null)
+        setLinkedLeadId(lead.id)
+        setBuilderForm({
+          ...INITIAL_BUILDER_FORM,
+          contact_id: lead.contact_id || '',
+          notes: `Deal: ${lead.title}`,
+        })
+        setLineItems([])
+        setShowBuilder(true)
         navigate(location.pathname, { replace: true, state: {} })
       })
     }
@@ -258,6 +275,7 @@ export default function Quotations() {
   const resetBuilder = () => {
     setShowBuilder(false)
     setEditingQuoteId(null)
+    setLinkedLeadId(null)
     setLineItems([])
     setBuilderForm(INITIAL_BUILDER_FORM)
   }
@@ -281,6 +299,7 @@ export default function Quotations() {
     setSubmitting(true)
     try {
       let targetQuoteId = editingQuoteId
+      let createdQuoteNumber = ''
 
       if (editingQuoteId) {
         const { error: updErr } = await supabase
@@ -305,6 +324,7 @@ export default function Quotations() {
         if (delErr) throw delErr
       } else {
         const quoteNumber = generateQuoteNumber()
+        createdQuoteNumber = quoteNumber
         const { data: created, error: insErr } = await supabase
           .from('quotations')
           .insert([
@@ -338,6 +358,10 @@ export default function Quotations() {
 
       const { error: lineError } = await supabase.from('quote_line_items').insert(lineItemsData)
       if (lineError) throw lineError
+
+      if (!editingQuoteId && linkedLeadId && targetQuoteId) {
+        await linkQuoteToLead(linkedLeadId, targetQuoteId, createdQuoteNumber)
+      }
 
       addToast(
         editingQuoteId ? 'Quotation updated successfully!' : 'Quotation created successfully!'
@@ -424,15 +448,12 @@ export default function Quotations() {
       )}
 
       <div className="filter-toolbar">
-        <div className="table-search">
-          <Search size={16} />
-          <input
-            placeholder="Search quotations..."
-            aria-label="Search quotations"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-        </div>
+        <SearchInput
+          placeholder="Search quotations..."
+          ariaLabel="Search quotations"
+          value={search}
+          onChange={setSearch}
+        />
         <div className="filters-row">
           {STATUS_OPTIONS.map((s) => (
             <button
@@ -465,14 +486,7 @@ export default function Quotations() {
           </thead>
           <tbody>
             {loading ? (
-              <tr>
-                <td
-                  colSpan={10}
-                  style={{ textAlign: 'center', padding: 'var(--space-2xl)', color: 'var(--text-tertiary)' }}
-                >
-                  Loading quotations...
-                </td>
-              </tr>
+              <TableSkeletonRows rows={6} cols={10} />
             ) : filteredQuotes.length === 0 ? (
               <tr>
                 <td

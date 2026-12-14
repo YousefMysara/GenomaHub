@@ -1,17 +1,24 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Plus, Search, Edit2, Trash2, ExternalLink, CheckCircle, XCircle, RefreshCw } from 'lucide-react'
+import { Plus, Edit2, Trash2, ExternalLink, CheckCircle, XCircle, RefreshCw, RotateCcw } from 'lucide-react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import ConfirmModal from '../components/ConfirmModal'
+import SearchInput from '../components/SearchInput'
+import { TableSkeletonRows } from '../components/Skeleton'
 import ProductFormModal, { type AccessoryOption } from '../components/ProductFormModal'
 import { supabase } from '../lib/supabase'
 import { useToast } from '../contexts/useToast'
 import { useDebounce } from '../hooks/useDebounce'
-import { ALL_ITEM_TYPES, PRODUCT_CATEGORIES, TAXONOMY } from '../lib/taxonomy'
+import {
+  DEFAULT_TAXONOMY,
+  getAllTaxonomyTypes,
+  getCategoryTypeNames,
+  getTaxonomyCategories,
+  getTypeBadgeClass,
+  parseTaxonomyFromSetting,
+  type CatalogTaxonomy,
+} from '../lib/taxonomy'
 import { DEFAULT_FX_RATES, parseRatesFromSettings } from '../lib/fx'
-import type { Brand, FxRates, Product, ProductCategory } from '../types/models'
-
-const CATEGORIES = ['All', ...PRODUCT_CATEGORIES]
-const ALL_TYPES = ['All', ...ALL_ITEM_TYPES]
+import type { Brand, FxRates, Product } from '../types/models'
 
 export default function Catalog() {
   const navigate = useNavigate()
@@ -23,6 +30,7 @@ export default function Catalog() {
   const [brands, setBrands] = useState<Brand[]>([])
   const [availableAccessories, setAvailableAccessories] = useState<AccessoryOption[]>([])
   const [rates, setRates] = useState<FxRates>(DEFAULT_FX_RATES)
+  const [taxonomy, setTaxonomy] = useState<CatalogTaxonomy>(DEFAULT_TAXONOMY)
 
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -51,7 +59,11 @@ export default function Catalog() {
 
     if (brandsRes.data) setBrands(brandsRes.data as Brand[])
     if (accRes.data) setAvailableAccessories(accRes.data as AccessoryOption[])
-    if (settingsRes.data) setRates(parseRatesFromSettings(settingsRes.data))
+    if (settingsRes.data) {
+      setRates(parseRatesFromSettings(settingsRes.data))
+      const taxRow = settingsRes.data.find((r: { key: string; value: string }) => r.key === 'catalog_taxonomy')
+      setTaxonomy(parseTaxonomyFromSetting(taxRow?.value))
+    }
   }, [])
 
   const fetchProducts = useCallback(async (showSpinner = false) => {
@@ -136,10 +148,25 @@ export default function Catalog() {
     }
   }
 
+  const categories = ['All', ...getTaxonomyCategories(taxonomy)]
+  const allTypes = ['All', ...getAllTaxonomyTypes(taxonomy)]
   const typeOptions =
     category === 'All'
-      ? ALL_TYPES
-      : ['All', ...(TAXONOMY[category as ProductCategory] || [])]
+      ? allTypes
+      : ['All', ...getCategoryTypeNames(taxonomy, category)]
+
+  const hasActiveFilters =
+    Boolean(search.trim()) ||
+    brandFilter !== 'All' ||
+    category !== 'All' ||
+    itemType !== 'All'
+
+  const resetFilters = () => {
+    setSearch('')
+    setBrandFilter('All')
+    setCategory('All')
+    setItemType('All')
+  }
 
   return (
     <div className="animate-fade-in">
@@ -164,59 +191,79 @@ export default function Catalog() {
         </div>
       )}
 
-      {/* Filters */}
-      <div className="filter-toolbar">
-        <div className="table-search">
-          <Search size={16} />
-          <input
-            placeholder="Search products..."
-            aria-label="Search products"
+      {/* Structured Filters */}
+      <div className="catalog-filter-panel">
+        <div className="catalog-filter-top">
+          <SearchInput
+            placeholder="Search by product name or item code..."
+            ariaLabel="Search products"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={setSearch}
+            style={{ flex: '1 1 240px', maxWidth: 400 }}
           />
+
+          <select
+            className="form-input"
+            aria-label="Filter by brand"
+            style={{ width: 'auto', minWidth: 180, padding: '8px 34px 8px 12px', fontSize: '0.85rem' }}
+            value={brandFilter}
+            onChange={(e) => setBrandFilter(e.target.value)}
+          >
+            <option value="All">All Brands</option>
+            {brands.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.name}
+              </option>
+            ))}
+          </select>
+
+          <div className="catalog-filter-meta">
+            <span className="catalog-count-pill">
+              {loading ? 'Loading...' : `${products.length} ${products.length === 1 ? 'product' : 'products'}`}
+            </span>
+            {hasActiveFilters && (
+              <button type="button" className="btn btn-ghost btn-sm" onClick={resetFilters}>
+                <RotateCcw size={13} /> Reset
+              </button>
+            )}
+          </div>
         </div>
 
-        <select
-          className="form-input"
-          aria-label="Filter by brand"
-          style={{ width: 'auto', minWidth: '160px', padding: '8px 12px' }}
-          value={brandFilter}
-          onChange={(e) => setBrandFilter(e.target.value)}
-        >
-          <option value="All">All Brands</option>
-          {brands.map((b) => (
-            <option key={b.id} value={b.id}>
-              {b.name}
-            </option>
-          ))}
-        </select>
+        <div className="catalog-filter-rows">
+          <div className="catalog-filter-group">
+            <span className="catalog-filter-label">Category</span>
+            <div className="catalog-segmented" role="group" aria-label="Filter by category">
+              {categories.map((c) => (
+                <button
+                  type="button"
+                  key={c}
+                  className={`catalog-seg-btn ${category === c ? 'active' : ''}`}
+                  onClick={() => {
+                    setCategory(c)
+                    setItemType('All')
+                  }}
+                >
+                  {c === 'All' ? 'All Categories' : c}
+                </button>
+              ))}
+            </div>
+          </div>
 
-        <div className="filters-row">
-          {CATEGORIES.map((c) => (
-            <button
-              type="button"
-              key={c}
-              className={`filter-chip ${category === c ? 'active' : ''}`}
-              onClick={() => {
-                setCategory(c)
-                setItemType('All')
-              }}
-            >
-              {c}
-            </button>
-          ))}
-        </div>
-        <div className="filters-row">
-          {typeOptions.map((t) => (
-            <button
-              type="button"
-              key={t}
-              className={`filter-chip ${itemType === t ? 'active' : ''}`}
-              onClick={() => setItemType(t)}
-            >
-              {t === 'All' ? 'All Types' : t}
-            </button>
-          ))}
+          <div className="catalog-filter-group">
+            <span className="catalog-filter-label">Item Type</span>
+            <div className="filters-row" role="group" aria-label="Filter by item type">
+              {typeOptions.map((t) => (
+                <button
+                  type="button"
+                  key={t}
+                  className={`filter-chip ${itemType === t ? 'active' : ''}`}
+                  onClick={() => setItemType(t)}
+                >
+                  {t === 'All' ? 'All Types' : t}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
       </div>
 
@@ -237,14 +284,7 @@ export default function Catalog() {
           </thead>
           <tbody>
             {loading ? (
-              <tr>
-                <td
-                  colSpan={8}
-                  style={{ textAlign: 'center', padding: 'var(--space-2xl)', color: 'var(--text-tertiary)' }}
-                >
-                  Loading catalog...
-                </td>
-              </tr>
+              <TableSkeletonRows rows={6} cols={8} />
             ) : products.length === 0 ? (
               <tr>
                 <td
@@ -308,15 +348,7 @@ export default function Catalog() {
                   </td>
                   <td>{p.category}</td>
                   <td>
-                    <span
-                      className={`badge ${
-                        p.item_type === 'Instrument'
-                          ? 'badge-equipment'
-                          : p.category === 'Software' || p.category === 'Services'
-                            ? 'badge-info'
-                            : 'badge-kit'
-                      }`}
-                    >
+                    <span className={`badge ${getTypeBadgeClass(p.item_type, taxonomy)}`}>
                       {p.item_type}
                     </span>
                   </td>
@@ -415,6 +447,7 @@ export default function Catalog() {
         brands={brands}
         availableAccessories={availableAccessories}
         rates={rates}
+        taxonomy={taxonomy}
         onSaved={() => {
           void fetchProducts()
           void fetchReferenceData()

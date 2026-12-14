@@ -2,9 +2,16 @@ import { useEffect, useState } from 'react'
 import Modal from './Modal'
 import { supabase } from '../lib/supabase'
 import { useToast } from '../contexts/useToast'
-import { PRODUCT_CATEGORIES, TAXONOMY } from '../lib/taxonomy'
+import {
+  DEFAULT_TAXONOMY,
+  getCategoryTypeNames,
+  getFormCapabilities,
+  getTaxonomyCategories,
+  isSerialTrackedType,
+  type CatalogTaxonomy,
+} from '../lib/taxonomy'
 import { convertToEGP, getRateForCurrency } from '../lib/fx'
-import type { Brand, CurrencyCode, FxRates, Product, ProductCategory } from '../types/models'
+import type { Brand, CurrencyCode, FxRates, Product } from '../types/models'
 
 export type AccessoryOption = Pick<Product, 'id' | 'name' | 'item_code' | 'brand_id'>
 
@@ -15,13 +22,14 @@ interface ProductFormModalProps {
   brands: Brand[]
   availableAccessories: AccessoryOption[]
   rates: FxRates
+  taxonomy?: CatalogTaxonomy
   onSaved: () => void
 }
 
 interface ProductFormState {
   item_code: string
   name: string
-  category: ProductCategory | string
+  category: string
   item_type: string
   description: string
   base_price: string
@@ -115,6 +123,7 @@ export default function ProductFormModal({
   brands,
   availableAccessories,
   rates,
+  taxonomy = DEFAULT_TAXONOMY,
   onSaved,
 }: ProductFormModalProps) {
   const { addToast } = useToast()
@@ -122,7 +131,7 @@ export default function ProductFormModal({
   const [submitting, setSubmitting] = useState(false)
 
   useEffect(() => {
-    if (!isOpen || !product || product.item_type !== 'Instrument') return
+    if (!isOpen || !product || !isSerialTrackedType(product.item_type, taxonomy)) return
     let cancelled = false
 
     supabase
@@ -141,7 +150,7 @@ export default function ProductFormModal({
     return () => {
       cancelled = true
     }
-  }, [isOpen, product])
+  }, [isOpen, product, taxonomy])
 
   const handleCurrencyChange = (newCurr: CurrencyCode | string) => {
     setForm((prev) => {
@@ -230,7 +239,7 @@ export default function ProductFormModal({
         productId = data?.id
       }
 
-      if (form.item_type === 'Instrument' && productId) {
+      if (isSerialTrackedType(form.item_type, taxonomy) && productId) {
         const { error: delRelErr } = await supabase
           .from('product_relations')
           .delete()
@@ -259,7 +268,17 @@ export default function ProductFormModal({
     }
   }
 
-  const categoryTypes = TAXONOMY[form.category as ProductCategory] || []
+  const baseCategories = getTaxonomyCategories(taxonomy)
+  const categoryOptions =
+    form.category && !baseCategories.includes(form.category)
+      ? [form.category, ...baseCategories]
+      : baseCategories
+  const rawCategoryTypes = getCategoryTypeNames(taxonomy, form.category)
+  const categoryTypes =
+    form.item_type && !rawCategoryTypes.includes(form.item_type)
+      ? [form.item_type, ...rawCategoryTypes]
+      : rawCategoryTypes
+  const caps = getFormCapabilities(form.item_type, form.category, taxonomy)
   const brandAccessories = availableAccessories.filter(
     (acc) => acc.brand_id === form.brand_id && acc.id !== product?.id
   )
@@ -395,15 +414,15 @@ export default function ProductFormModal({
               className="form-input"
               value={form.category}
               onChange={(e) => {
-                const nextCategory = e.target.value as ProductCategory
+                const nextCategory = e.target.value
                 setForm({
                   ...form,
                   category: nextCategory,
-                  item_type: TAXONOMY[nextCategory]?.[0] || 'General',
+                  item_type: getCategoryTypeNames(taxonomy, nextCategory)[0] || 'General',
                 })
               }}
             >
-              {PRODUCT_CATEGORIES.map((c) => (
+              {categoryOptions.map((c) => (
                 <option key={c} value={c}>
                   {c}
                 </option>
@@ -457,7 +476,7 @@ export default function ProductFormModal({
           </div>
         )}
 
-        {['Chemical', 'Control', 'Kit'].includes(form.item_type) && (
+        {caps.showUom && (
           <div className="form-row">
             <div className="form-group">
               <label>Unit of Measure (UOM)</label>
@@ -474,7 +493,7 @@ export default function ProductFormModal({
                 ))}
               </select>
             </div>
-            {form.item_type === 'Chemical' && (
+            {caps.showChemicalFields && (
               <div className="form-group">
                 <label>Purity Grade</label>
                 <select
@@ -494,7 +513,7 @@ export default function ProductFormModal({
           </div>
         )}
 
-        {form.item_type === 'Chemical' && (
+        {caps.showChemicalFields && (
           <div className="form-group">
             <label>Hazmat Class</label>
             <select
@@ -512,7 +531,7 @@ export default function ProductFormModal({
           </div>
         )}
 
-        {form.item_type === 'Instrument' && (
+        {caps.isInstrument && (
           <>
             <div className="form-row">
               <div className="form-group">
@@ -626,7 +645,7 @@ export default function ProductFormModal({
           </>
         )}
 
-        {['Labware', 'General'].includes(form.item_type) && (
+        {caps.showPackaging && (
           <div className="form-row">
             <div className="form-group">
               <label>Packaging Size</label>
@@ -637,7 +656,7 @@ export default function ProductFormModal({
                 onChange={(e) => setForm({ ...form, packaging_size: e.target.value })}
               />
             </div>
-            {form.item_type === 'Labware' && (
+            {caps.showSterility && (
               <div className="form-group">
                 <label>Sterility</label>
                 <select
@@ -653,7 +672,7 @@ export default function ProductFormModal({
           </div>
         )}
 
-        {form.item_type === 'License' && (
+        {caps.showLicenseType && (
           <div className="form-group">
             <label>License Type</label>
             <select
@@ -671,7 +690,7 @@ export default function ProductFormModal({
           </div>
         )}
 
-        {['License', 'Maintenance', 'Training'].includes(form.item_type) && (
+        {caps.showDeliveryMethod && (
           <div className="form-group">
             <label>Delivery Method</label>
             <select
@@ -699,7 +718,7 @@ export default function ProductFormModal({
           />
         </div>
 
-        {(form.item_type === 'Kit' || form.category === 'Reagents') && (
+        {caps.showStorage && (
           <div className="form-group">
             <label>Storage Conditions</label>
             <select

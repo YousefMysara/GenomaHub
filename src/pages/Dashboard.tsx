@@ -23,6 +23,7 @@ import {
   Cell,
 } from 'recharts'
 import { useNavigate } from 'react-router-dom'
+import { DashboardSkeleton } from '../components/Skeleton'
 import { supabase } from '../lib/supabase'
 import { getDaysUntil } from '../lib/formatters'
 import type { CriticalAlertRow } from '../types/models'
@@ -223,14 +224,7 @@ export default function Dashboard() {
   }, [fetchDashboardData])
 
   if (loading) {
-    return (
-      <div className="animate-fade-in">
-        <div className="page-header">
-          <h1>Dashboard</h1>
-          <p>Loading GENOMA analytics...</p>
-        </div>
-      </div>
-    )
+    return <DashboardSkeleton />
   }
 
   if (error || !data) {

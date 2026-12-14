@@ -1,6 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Search,
   Plus,
   Edit2,
   AlertTriangle,
@@ -11,12 +10,26 @@ import {
   Trash2,
   Eye,
   EyeOff,
+  MapPin,
+  Package,
   RefreshCw,
+  RotateCcw,
 } from 'lucide-react'
 import Modal from '../components/Modal'
+import SearchInput from '../components/SearchInput'
+import { TableSkeletonRows } from '../components/Skeleton'
 import { supabase } from '../lib/supabase'
 import { useToast } from '../contexts/useToast'
-import { ALL_ITEM_TYPES } from '../lib/taxonomy'
+import {
+  DEFAULT_TAXONOMY,
+  getAllTaxonomyTypes,
+  getCategoryTypeNames,
+  getTaxonomyCategories,
+  getTypeBadgeClass,
+  isSerialTrackedType,
+  parseTaxonomyFromSetting,
+  type CatalogTaxonomy,
+} from '../lib/taxonomy'
 import { getDaysUntil } from '../lib/formatters'
 import type { InventoryBatch, Product } from '../types/models'
 
@@ -27,23 +40,25 @@ interface EnrichedInventoryProduct extends Product {
   batches: InventoryBatch[]
 }
 
-const TYPE_FILTERS = ['All', ...ALL_ITEM_TYPES]
 const STOCK_FILTERS = [
-  { key: 'All', label: 'All' },
-  { key: 'ok', label: '✓ Healthy' },
-  { key: 'low', label: '⚠ Low' },
-  { key: 'out', label: '✗ Out' },
-]
+  { key: 'All', label: 'All Stock', dotColor: '' },
+  { key: 'ok', label: 'Healthy', dotColor: 'var(--status-success)' },
+  { key: 'low', label: 'Low Stock', dotColor: 'var(--status-warning)' },
+  { key: 'out', label: 'Out of Stock', dotColor: 'var(--status-danger)' },
+  { key: 'expiring', label: 'Expiring ≤30d', dotColor: '#ea580c' },
+] as const
 
 export default function Inventory() {
   const { addToast } = useToast()
 
   const [catalogItems, setCatalogItems] = useState<EnrichedInventoryProduct[]>([])
+  const [taxonomy, setTaxonomy] = useState<CatalogTaxonomy>(DEFAULT_TAXONOMY)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [nowMs] = useState(() => Date.now())
 
   const [search, setSearch] = useState('')
+  const [categoryFilter, setCategoryFilter] = useState('All')
   const [typeFilter, setTypeFilter] = useState('All')
   const [stockFilter, setStockFilter] = useState('All')
   const [brandFilter, setBrandFilter] = useState('All')
@@ -78,13 +93,15 @@ export default function Inventory() {
   const fetchInventory = useCallback(async (showSpinner = false) => {
     if (showSpinner) setLoading(true)
     try {
-      const [pRes, iRes] = await Promise.all([
+      const [pRes, iRes, sRes] = await Promise.all([
         supabase.from('products').select('*, brands(name, logo_url)').order('name'),
         supabase.from('inventory').select('*').order('expiry_date', { ascending: true }),
+        supabase.from('settings').select('value').eq('key', 'catalog_taxonomy').maybeSingle(),
       ])
 
       if (pRes.error) throw pRes.error
       if (iRes.error) throw iRes.error
+      setTaxonomy(parseTaxonomyFromSetting(sRes.data?.value))
 
       const iData = (iRes.data || []) as InventoryBatch[]
       const result: EnrichedInventoryProduct[] = ((pRes.data || []) as Product[]).map((p) => {
@@ -125,13 +142,37 @@ export default function Inventory() {
     return () => document.removeEventListener('mousedown', handleClickOutside)
   }, [])
 
+  const categories = useMemo(
+    () => ['All', ...getTaxonomyCategories(taxonomy)],
+    [taxonomy]
+  )
+
+  const typeFilters = useMemo(
+    () =>
+      categoryFilter === 'All'
+        ? ['All', ...getAllTaxonomyTypes(taxonomy)]
+        : ['All', ...getCategoryTypeNames(taxonomy, categoryFilter)],
+    [taxonomy, categoryFilter]
+  )
+
   const availableBrands = useMemo(
     () => ['All', ...Array.from(new Set(catalogItems.map((c) => c.brand_name || 'Generic'))).sort()],
     [catalogItems]
   )
 
-  const products = useMemo(() => {
+  const hasExpiringBatch = useCallback(
+    (item: EnrichedInventoryProduct) =>
+      item.batches.some((b) => {
+        if (b.status !== 'Available' || !b.expiry_date) return false
+        const days = getDaysUntil(b.expiry_date, nowMs)
+        return days !== null && days <= 30
+      }),
+    [nowMs]
+  )
+
+  const baseFilteredProducts = useMemo(() => {
     let result = catalogItems
+    if (categoryFilter !== 'All') result = result.filter((r) => r.category === categoryFilter)
     if (typeFilter !== 'All') result = result.filter((r) => r.item_type === typeFilter)
     if (brandFilter !== 'All') result = result.filter((r) => (r.brand_name || 'Generic') === brandFilter)
     if (search.trim()) {
@@ -145,17 +186,54 @@ export default function Inventory() {
           )
       )
     }
-    if (stockFilter !== 'All') {
-      result = result.filter((r) => {
-        if (!r.track_stock) return stockFilter === 'ok'
-        if (stockFilter === 'ok') return r.total_qty > (r.reorder_level ?? 0)
-        if (stockFilter === 'low') return r.total_qty <= (r.reorder_level ?? 0) && r.total_qty > 0
-        if (stockFilter === 'out') return r.total_qty === 0
-        return true
-      })
-    }
     return result
-  }, [catalogItems, typeFilter, brandFilter, search, stockFilter])
+  }, [catalogItems, categoryFilter, typeFilter, brandFilter, search])
+
+  const stockCounts = useMemo(() => {
+    const counts: Record<string, number> = {
+      All: baseFilteredProducts.length,
+      ok: 0,
+      low: 0,
+      out: 0,
+      expiring: 0,
+    }
+    for (const r of baseFilteredProducts) {
+      if (!r.track_stock || r.total_qty > (r.reorder_level ?? 0)) counts.ok += 1
+      else if (r.total_qty > 0) counts.low += 1
+      else counts.out += 1
+      if (hasExpiringBatch(r)) counts.expiring += 1
+    }
+    return counts
+  }, [baseFilteredProducts, hasExpiringBatch])
+
+  const products = useMemo(() => {
+    if (stockFilter === 'All') return baseFilteredProducts
+    return baseFilteredProducts.filter((r) => {
+      if (stockFilter === 'expiring') return hasExpiringBatch(r)
+      if (!r.track_stock) return stockFilter === 'ok'
+      if (stockFilter === 'ok') return r.total_qty > (r.reorder_level ?? 0)
+      if (stockFilter === 'low') return r.total_qty <= (r.reorder_level ?? 0) && r.total_qty > 0
+      if (stockFilter === 'out') return r.total_qty === 0
+      return true
+    })
+  }, [baseFilteredProducts, stockFilter, hasExpiringBatch])
+
+  const hasActiveFilters =
+    Boolean(search.trim()) ||
+    brandFilter !== 'All' ||
+    categoryFilter !== 'All' ||
+    typeFilter !== 'All' ||
+    stockFilter !== 'All' ||
+    showInactive
+
+  const resetFilters = () => {
+    setSearch('')
+    setBrandFilter('All')
+    setCategoryFilter('All')
+    setTypeFilter('All')
+    setStockFilter('All')
+    setShowInactive(false)
+  }
 
   const handleDeleteBatch = async () => {
     if (!deletingBatch) return
@@ -239,7 +317,7 @@ export default function Inventory() {
 
     const body: Record<string, unknown> = {
       product_id: form.product_id,
-      quantity: selectedProduct?.item_type === 'Instrument' ? 1 : parsedQty,
+      quantity: isSerialTrackedType(selectedProduct?.item_type, taxonomy) ? 1 : parsedQty,
       location: form.location || null,
       status: form.status,
       updated_at: new Date().toISOString(),
@@ -247,7 +325,7 @@ export default function Inventory() {
 
     setSubmitting(true)
     try {
-      if (selectedProduct?.item_type === 'Instrument') {
+      if (isSerialTrackedType(selectedProduct?.item_type, taxonomy)) {
         if (!form.serial_number?.trim()) {
           addToast('Serial Number is required', 'error')
           return
@@ -334,53 +412,21 @@ export default function Inventory() {
         </div>
       )}
 
-      {/* Filters */}
-      <div
-        className="filter-toolbar"
-        style={{
-          background: 'var(--bg-secondary)',
-          padding: 'var(--space-md)',
-          borderRadius: 'var(--radius-md)',
-          border: '1px solid var(--border-primary)',
-        }}
-      >
-        <div className="table-search" style={{ flex: '1 1 200px', margin: 0, width: 'auto' }}>
-          <Search size={16} />
-          <input
-            placeholder="Search products, lot #, serial #..."
-            aria-label="Search inventory"
+      {/* Structured Filters */}
+      <div className="catalog-filter-panel">
+        <div className="catalog-filter-top">
+          <SearchInput
+            placeholder="Search products, code, lot #, or serial #..."
+            ariaLabel="Search inventory"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={setSearch}
+            style={{ flex: '1 1 240px', maxWidth: 400 }}
           />
-        </div>
 
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flex: '1 1 140px' }}>
-          <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-tertiary)' }}>
-            TYPE
-          </span>
-          <select
-            className="form-input"
-            aria-label="Filter by product type"
-            style={{ width: '100%', padding: '7px 10px', fontSize: '0.85rem' }}
-            value={typeFilter}
-            onChange={(e) => setTypeFilter(e.target.value)}
-          >
-            {TYPE_FILTERS.map((t) => (
-              <option key={t} value={t}>
-                {t === 'All' ? 'All Types' : t}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flex: '1 1 140px' }}>
-          <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-tertiary)' }}>
-            BRAND
-          </span>
           <select
             className="form-input"
             aria-label="Filter by brand"
-            style={{ width: '100%', padding: '7px 10px', fontSize: '0.85rem' }}
+            style={{ width: 'auto', minWidth: 170, padding: '8px 34px 8px 12px', fontSize: '0.85rem' }}
             value={brandFilter}
             onChange={(e) => setBrandFilter(e.target.value)}
           >
@@ -390,49 +436,97 @@ export default function Inventory() {
               </option>
             ))}
           </select>
-        </div>
 
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flex: '1 1 120px' }}>
-          <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-tertiary)' }}>
-            STOCK
-          </span>
-          <select
-            className="form-input"
-            aria-label="Filter by stock level"
-            style={{ width: '100%', padding: '7px 10px', fontSize: '0.85rem' }}
-            value={stockFilter}
-            onChange={(e) => setStockFilter(e.target.value)}
+          <button
+            type="button"
+            className={`inventory-toggle-pill ${showInactive ? 'active' : ''}`}
+            onClick={() => setShowInactive((prev) => !prev)}
+            title="Show or hide sold, expired, quarantined, and removed batches inside expanded products"
           >
-            {STOCK_FILTERS.map((s) => (
-              <option key={s.key} value={s.key}>
-                {s.label}
-              </option>
-            ))}
-          </select>
+            {showInactive ? <Eye size={15} /> : <EyeOff size={15} />}
+            <span>{showInactive ? 'Showing Inactive Batches' : 'Show Inactive Batches'}</span>
+          </button>
+
+          <div className="catalog-filter-meta">
+            <span className="catalog-count-pill">
+              {loading ? 'Loading...' : `${products.length} ${products.length === 1 ? 'product' : 'products'}`}
+            </span>
+            {hasActiveFilters && (
+              <button type="button" className="btn btn-ghost btn-sm" onClick={resetFilters}>
+                <RotateCcw size={13} /> Reset
+              </button>
+            )}
+          </div>
         </div>
 
-        <div
-          className="mobile-hide-separator"
-          style={{ width: 1, height: 24, background: 'var(--border-secondary)', margin: '0 4px' }}
-        />
+        <div className="catalog-filter-rows">
+          <div className="catalog-filter-group">
+            <span className="catalog-filter-label">Stock</span>
+            <div className="catalog-segmented" role="group" aria-label="Filter by stock status">
+              {STOCK_FILTERS.map((s) => (
+                <button
+                  type="button"
+                  key={s.key}
+                  className={`catalog-seg-btn ${stockFilter === s.key ? 'active' : ''}`}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+                  onClick={() => setStockFilter(s.key)}
+                >
+                  {s.dotColor && (
+                    <span
+                      className="inventory-status-dot"
+                      style={{ backgroundColor: s.dotColor }}
+                    />
+                  )}
+                  <span>{s.label}</span>
+                  <span
+                    style={{
+                      fontSize: '0.7rem',
+                      opacity: stockFilter === s.key ? 0.9 : 0.65,
+                      fontVariantNumeric: 'tabular-nums',
+                    }}
+                  >
+                    ({stockCounts[s.key] ?? 0})
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
 
-        <button
-          type="button"
-          className={`btn-ghost ${showInactive ? 'active' : ''}`}
-          onClick={() => setShowInactive(!showInactive)}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 6,
-            fontSize: '0.85rem',
-            color: showInactive ? 'var(--status-warning)' : 'var(--text-secondary)',
-            flex: '1 1 auto',
-          }}
-        >
-          {showInactive ? <Eye size={16} /> : <EyeOff size={16} />}
-          {showInactive ? 'Hide Expired/Removed/Sold' : 'Show Expired/Removed/Sold'}
-        </button>
+          <div className="catalog-filter-group">
+            <span className="catalog-filter-label">Category</span>
+            <div className="catalog-segmented" role="group" aria-label="Filter by category">
+              {categories.map((c) => (
+                <button
+                  type="button"
+                  key={c}
+                  className={`catalog-seg-btn ${categoryFilter === c ? 'active' : ''}`}
+                  onClick={() => {
+                    setCategoryFilter(c)
+                    setTypeFilter('All')
+                  }}
+                >
+                  {c === 'All' ? 'All Categories' : c}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="catalog-filter-group">
+            <span className="catalog-filter-label">Item Type</span>
+            <div className="filters-row" role="group" aria-label="Filter by product type">
+              {typeFilters.map((t) => (
+                <button
+                  type="button"
+                  key={t}
+                  className={`filter-chip ${typeFilter === t ? 'active' : ''}`}
+                  onClick={() => setTypeFilter(t)}
+                >
+                  {t === 'All' ? 'All Types' : t}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
       </div>
 
       {/* Inventory Table */}
@@ -454,14 +548,7 @@ export default function Inventory() {
           </thead>
           <tbody>
             {loading ? (
-              <tr>
-                <td
-                  colSpan={8}
-                  style={{ textAlign: 'center', padding: 'var(--space-2xl)', color: 'var(--text-tertiary)' }}
-                >
-                  Loading inventory...
-                </td>
-              </tr>
+              <TableSkeletonRows rows={6} cols={8} />
             ) : products.length === 0 ? (
               <tr>
                 <td
@@ -531,7 +618,7 @@ export default function Inventory() {
                       </td>
                       <td>
                         <span
-                          className={`badge ${p.item_type === 'Instrument' ? 'badge-equipment' : 'badge-kit'}`}
+                          className={`badge ${getTypeBadgeClass(p.item_type, taxonomy)}`}
                         >
                           {p.item_type}
                         </span>
@@ -670,55 +757,59 @@ export default function Inventory() {
                     </tr>
 
                     {expanded && (
-                      <tr
-                        style={{
-                          background: 'var(--bg-secondary)',
-                          borderBottom: '1px solid var(--border-primary)',
-                        }}
-                      >
-                        <td />
-                        <td colSpan={7} style={{ padding: '0 var(--space-md) var(--space-md)' }}>
-                          <div
-                            style={{
-                              background: 'var(--bg-primary)',
-                              borderRadius: 'var(--radius-md)',
-                              padding: 'var(--space-md)',
-                              border: '1px solid var(--border-primary)',
-                              overflowX: 'auto',
-                            }}
-                          >
-                            {(() => {
-                              const activeBatches = showInactive
-                                ? p.batches
-                                : p.batches.filter(
-                                    (b) => !['Quarantined', 'Expired', 'Removed', 'Sold'].includes(b.status)
-                                  )
-
-                              if (p.batches.length === 0) {
-                                return (
-                                  <div
-                                    style={{
-                                      fontSize: '0.85rem',
-                                      color: 'var(--text-tertiary)',
-                                      textAlign: 'center',
-                                    }}
-                                  >
-                                    No batches logged. Click &quot;Receive Batch&quot; to add shipments.
-                                  </div>
+                      <tr className="inventory-subrow">
+                        <td colSpan={8} className="inventory-subrow-cell">
+                          {(() => {
+                            const serialTracked = isSerialTrackedType(p.item_type, taxonomy)
+                            const activeBatches = showInactive
+                              ? p.batches
+                              : p.batches.filter(
+                                  (b) => !['Quarantined', 'Expired', 'Removed', 'Sold'].includes(b.status)
                                 )
-                              }
+                            const hiddenCount = p.batches.length - activeBatches.length
+                            const visibleUnits = activeBatches
+                              .filter((b) => b.status === 'Available')
+                              .reduce((sum, b) => sum + (b.quantity || 0), 0)
 
-                              if (activeBatches.length === 0) {
-                                return (
-                                  <div
-                                    style={{
-                                      fontSize: '0.85rem',
-                                      color: 'var(--text-tertiary)',
-                                      textAlign: 'center',
-                                      padding: 'var(--space-sm)',
-                                    }}
+                            return (
+                              <div className="inventory-subpanel">
+                                <div className="inventory-subpanel-header">
+                                  <div className="inventory-subpanel-title">
+                                    <Package size={14} style={{ color: 'var(--primary-600)' }} />
+                                    <span>{serialTracked ? 'Serial Units' : 'Lots & Batches'}</span>
+                                    <span className="inventory-subpanel-pill">
+                                      {activeBatches.length}{' '}
+                                      {activeBatches.length === 1 ? 'entry' : 'entries'}
+                                    </span>
+                                    <span className="inventory-subpanel-pill">
+                                      {visibleUnits} available
+                                    </span>
+                                    {hiddenCount > 0 && !showInactive && (
+                                      <button
+                                        type="button"
+                                        className="inventory-subpanel-pill-btn"
+                                        onClick={() => setShowInactive(true)}
+                                      >
+                                        +{hiddenCount} hidden (Sold / Expired / Removed)
+                                      </button>
+                                    )}
+                                  </div>
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    onClick={() => openReceiveStock(p)}
                                   >
-                                    All batches are defective / expired / removed / sold.
+                                    <Plus size={13} /> Receive {serialTracked ? 'Unit' : 'Batch'}
+                                  </button>
+                                </div>
+
+                                {p.batches.length === 0 ? (
+                                  <div className="inventory-subpanel-empty">
+                                    No batches logged yet. Click &quot;Receive {serialTracked ? 'Unit' : 'Batch'}&quot; to log incoming stock.
+                                  </div>
+                                ) : activeBatches.length === 0 ? (
+                                  <div className="inventory-subpanel-empty">
+                                    All {p.batches.length} {p.batches.length === 1 ? 'entry is' : 'entries are'} quarantined, expired, removed, or sold.
                                     <button
                                       type="button"
                                       onClick={() => setShowInactive(true)}
@@ -730,155 +821,183 @@ export default function Inventory() {
                                         border: 'none',
                                         cursor: 'pointer',
                                         textDecoration: 'underline',
+                                        fontWeight: 600,
                                       }}
                                     >
-                                      Show them
+                                      Show all
                                     </button>
                                   </div>
-                                )
-                              }
+                                ) : (
+                                  <div className="inventory-subtable-wrap">
+                                    <table className="inventory-subtable">
+                                      <thead>
+                                        <tr>
+                                          <th>{serialTracked ? 'Serial Number' : 'Batch / LOT'}</th>
+                                          <th>Location</th>
+                                          <th style={{ textAlign: 'center' }}>Qty</th>
+                                          <th>Status</th>
+                                          <th>Expiry</th>
+                                          <th>Notes</th>
+                                          <th style={{ textAlign: 'right' }}>Actions</th>
+                                        </tr>
+                                      </thead>
+                                      <tbody>
+                                        {activeBatches.map((batch) => {
+                                          const days = getDaysUntilExpiry(batch.expiry_date)
+                                          const isExpiring = days !== null && days <= 30
+                                          const isExpired = days !== null && days < 0
+                                          const isRemoved = batch.status === 'Removed'
+                                          const statusBadgeClass =
+                                            batch.status === 'Available'
+                                              ? 'badge-success'
+                                              : batch.status === 'Removed'
+                                                ? 'badge-warning'
+                                                : batch.status === 'Sold'
+                                                  ? 'badge-info'
+                                                  : 'badge-danger'
 
-                              return (
-                                <table style={{ width: '100%', fontSize: '0.85rem' }}>
-                                  <thead>
-                                    <tr
-                                      style={{
-                                        color: 'var(--text-tertiary)',
-                                        textAlign: 'left',
-                                        borderBottom: '1px solid var(--border-secondary)',
-                                      }}
-                                    >
-                                      <th style={{ paddingBottom: 8, fontWeight: 500 }}>Batch / Serial</th>
-                                      <th style={{ paddingBottom: 8, fontWeight: 500 }}>Location</th>
-                                      <th style={{ paddingBottom: 8, fontWeight: 500 }}>Qty</th>
-                                      <th style={{ paddingBottom: 8, fontWeight: 500 }}>Status</th>
-                                      <th style={{ paddingBottom: 8, fontWeight: 500 }}>Expiry</th>
-                                      <th style={{ paddingBottom: 8, fontWeight: 500 }}>Notes</th>
-                                      <th style={{ paddingBottom: 8, textAlign: 'right' }}>Actions</th>
-                                    </tr>
-                                  </thead>
-                                  <tbody>
-                                    {activeBatches.map((batch) => {
-                                      const days = getDaysUntilExpiry(batch.expiry_date)
-                                      const isExpiring = days !== null && days <= 30
-                                      const isRemoved = batch.status === 'Removed'
-                                      return (
-                                        <tr
-                                          key={batch.id}
-                                          style={{
-                                            borderBottom: '1px solid var(--border-secondary)',
-                                            opacity: isRemoved ? 0.55 : 1,
-                                          }}
-                                        >
-                                          <td
-                                            style={{
-                                              padding: '8px 0',
-                                              fontFamily: 'var(--font-mono)',
-                                              textDecoration: isRemoved ? 'line-through' : 'none',
-                                            }}
-                                          >
-                                            {p.item_type === 'Instrument'
-                                              ? `SN: ${batch.serial_number || 'N/A'}`
-                                              : `LOT: ${batch.lot_number || 'N/A'}`}
-                                          </td>
-                                          <td style={{ padding: '8px 0' }}>{batch.location || '—'}</td>
-                                          <td
-                                            style={{
-                                              padding: '8px 0',
-                                              fontWeight: 700,
-                                              color:
-                                                batch.status === 'Available'
-                                                  ? 'var(--text-primary)'
-                                                  : 'var(--text-tertiary)',
-                                            }}
-                                          >
-                                            {batch.quantity}
-                                          </td>
-                                          <td style={{ padding: '8px 0' }}>
-                                            <span
-                                              className={`badge ${
-                                                batch.status === 'Available'
-                                                  ? 'badge-success'
-                                                  : batch.status === 'Removed'
-                                                    ? 'badge-warning'
-                                                    : 'badge-danger'
-                                              }`}
-                                              style={{ fontSize: '0.7rem' }}
+                                          return (
+                                            <tr
+                                              key={batch.id}
+                                              style={{ opacity: isRemoved ? 0.6 : 1 }}
                                             >
-                                              {batch.status}
-                                            </span>
-                                          </td>
-                                          <td style={{ padding: '8px 0' }}>
-                                            {batch.expiry_date ? (
-                                              <span
+                                              <td>
+                                                <span
+                                                  className="inventory-code-pill"
+                                                  style={{
+                                                    textDecoration: isRemoved ? 'line-through' : 'none',
+                                                  }}
+                                                >
+                                                  <span className="inventory-code-prefix">
+                                                    {serialTracked ? 'SN' : 'LOT'}
+                                                  </span>
+                                                  <span>
+                                                    {serialTracked
+                                                      ? batch.serial_number || 'N/A'
+                                                      : batch.lot_number || 'N/A'}
+                                                  </span>
+                                                </span>
+                                              </td>
+                                              <td>
+                                                {batch.location ? (
+                                                  <span
+                                                    style={{
+                                                      display: 'inline-flex',
+                                                      alignItems: 'center',
+                                                      gap: 5,
+                                                      color: 'var(--text-secondary)',
+                                                    }}
+                                                  >
+                                                    <MapPin size={12} style={{ color: 'var(--text-tertiary)' }} />
+                                                    {batch.location}
+                                                  </span>
+                                                ) : (
+                                                  <span style={{ color: 'var(--text-tertiary)' }}>—</span>
+                                                )}
+                                              </td>
+                                              <td
                                                 style={{
-                                                  display: 'inline-flex',
-                                                  alignItems: 'center',
-                                                  gap: 4,
-                                                  color: isExpiring
-                                                    ? 'var(--status-danger)'
-                                                    : 'var(--text-secondary)',
-                                                  fontWeight: isExpiring ? 600 : 400,
+                                                  textAlign: 'center',
+                                                  fontWeight: 700,
+                                                  fontVariantNumeric: 'tabular-nums',
+                                                  color:
+                                                    batch.status === 'Available'
+                                                      ? 'var(--text-primary)'
+                                                      : 'var(--text-tertiary)',
                                                 }}
                                               >
-                                                {isExpiring && <Clock size={12} />} {batch.expiry_date}
-                                              </span>
-                                            ) : (
-                                              '—'
-                                            )}
-                                          </td>
-                                          <td
-                                            style={{
-                                              padding: '8px 0',
-                                              fontSize: '0.75rem',
-                                              color: 'var(--text-tertiary)',
-                                              maxWidth: 140,
-                                              overflow: 'hidden',
-                                              textOverflow: 'ellipsis',
-                                              whiteSpace: 'nowrap',
-                                            }}
-                                            title={batch.notes || undefined}
-                                          >
-                                            {batch.notes || '—'}
-                                          </td>
-                                          <td style={{ padding: '8px 0', textAlign: 'right' }}>
-                                            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}>
-                                              <button
-                                                type="button"
-                                                className="btn-icon"
-                                                onClick={() => openEditBatch(p, batch)}
-                                                style={{ padding: 4 }}
-                                                title="Edit"
-                                                aria-label="Edit batch"
-                                              >
-                                                <Edit2 size={14} />
-                                              </button>
-                                              {!['Removed', 'Sold'].includes(batch.status) && (
-                                                <button
-                                                  type="button"
-                                                  className="btn-icon"
-                                                  onClick={() => {
-                                                    setDeletingBatch(batch)
-                                                    setDeleteReason('')
-                                                    setShowDeleteModal(true)
-                                                  }}
-                                                  style={{ padding: 4, color: 'var(--status-danger)' }}
-                                                  title="Remove from inventory"
-                                                  aria-label="Remove batch from inventory"
+                                                {batch.quantity}
+                                              </td>
+                                              <td>
+                                                <span
+                                                  className={`badge ${statusBadgeClass}`}
+                                                  style={{ fontSize: '0.7rem' }}
                                                 >
-                                                  <Trash2 size={14} />
-                                                </button>
-                                              )}
-                                            </div>
-                                          </td>
-                                        </tr>
-                                      )
-                                    })}
-                                  </tbody>
-                                </table>
-                              )
-                            })()}
-                          </div>
+                                                  {batch.status}
+                                                </span>
+                                              </td>
+                                              <td>
+                                                {batch.expiry_date ? (
+                                                  <span
+                                                    style={{
+                                                      display: 'inline-flex',
+                                                      alignItems: 'center',
+                                                      gap: 6,
+                                                      color: isExpiring
+                                                        ? 'var(--status-danger)'
+                                                        : 'var(--text-secondary)',
+                                                      fontWeight: isExpiring ? 600 : 400,
+                                                      fontVariantNumeric: 'tabular-nums',
+                                                    }}
+                                                  >
+                                                    {isExpiring && <Clock size={12} />}
+                                                    <span>{batch.expiry_date}</span>
+                                                    {isExpiring && days !== null && (
+                                                      <span
+                                                        className="badge badge-danger"
+                                                        style={{ fontSize: '0.65rem', padding: '1px 6px' }}
+                                                      >
+                                                        {isExpired ? 'Expired' : `${days}d`}
+                                                      </span>
+                                                    )}
+                                                  </span>
+                                                ) : (
+                                                  <span style={{ color: 'var(--text-tertiary)' }}>—</span>
+                                                )}
+                                              </td>
+                                              <td
+                                                style={{
+                                                  fontSize: '0.78rem',
+                                                  color: 'var(--text-tertiary)',
+                                                  maxWidth: 180,
+                                                  overflow: 'hidden',
+                                                  textOverflow: 'ellipsis',
+                                                  whiteSpace: 'nowrap',
+                                                }}
+                                                title={batch.notes || undefined}
+                                              >
+                                                {batch.notes || '—'}
+                                              </td>
+                                              <td style={{ textAlign: 'right' }}>
+                                                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}>
+                                                  <button
+                                                    type="button"
+                                                    className="btn-icon"
+                                                    onClick={() => openEditBatch(p, batch)}
+                                                    style={{ padding: 5 }}
+                                                    title="Edit"
+                                                    aria-label="Edit batch"
+                                                  >
+                                                    <Edit2 size={14} />
+                                                  </button>
+                                                  {!['Removed', 'Sold'].includes(batch.status) && (
+                                                    <button
+                                                      type="button"
+                                                      className="btn-icon"
+                                                      onClick={() => {
+                                                        setDeletingBatch(batch)
+                                                        setDeleteReason('')
+                                                        setShowDeleteModal(true)
+                                                      }}
+                                                      style={{ padding: 5, color: 'var(--status-danger)' }}
+                                                      title="Remove from inventory"
+                                                      aria-label="Remove batch from inventory"
+                                                    >
+                                                      <Trash2 size={14} />
+                                                    </button>
+                                                  )}
+                                                </div>
+                                              </td>
+                                            </tr>
+                                          )
+                                        })}
+                                      </tbody>
+                                    </table>
+                                  </div>
+                                )}
+                              </div>
+                            )
+                          })()}
                         </td>
                       </tr>
                     )}
@@ -960,7 +1079,7 @@ export default function Inventory() {
                             setForm({
                               ...form,
                               product_id: c.id,
-                              quantity: c.item_type === 'Instrument' ? '1' : '1',
+                              quantity: isSerialTrackedType(c.item_type, taxonomy) ? '1' : '1',
                             })
                             setProductSearch(c.name)
                             setShowDropdown(false)
@@ -979,7 +1098,7 @@ export default function Inventory() {
                             </div>
                           </div>
                           <span
-                            className={`badge ${c.item_type === 'Instrument' ? 'badge-equipment' : 'badge-kit'}`}
+                            className={`badge ${getTypeBadgeClass(c.item_type, taxonomy)}`}
                             style={{ fontSize: '0.65rem' }}
                           >
                             {c.item_type}
@@ -1002,13 +1121,13 @@ export default function Inventory() {
                     className="form-input"
                     type="number"
                     min={editingBatch ? '0' : '1'}
-                    disabled={selectedProduct.item_type === 'Instrument'}
+                    disabled={isSerialTrackedType(selectedProduct.item_type, taxonomy)}
                     value={form.quantity}
                     onChange={(e) => setForm({ ...form, quantity: e.target.value })}
                   />
-                  {selectedProduct.item_type === 'Instrument' && (
+                  {isSerialTrackedType(selectedProduct.item_type, taxonomy) && (
                     <div style={{ fontSize: '0.75rem', color: 'var(--text-tertiary)', marginTop: 4 }}>
-                      Instruments are logged 1 at a time (per serial).
+                      Serial-tracked items are logged 1 at a time (per serial).
                     </div>
                   )}
                 </div>
@@ -1044,7 +1163,7 @@ export default function Inventory() {
                 />
               </div>
 
-              {selectedProduct.item_type === 'Instrument' ? (
+              {isSerialTrackedType(selectedProduct.item_type, taxonomy) ? (
                 <div className="form-group">
                   <label>Serial Number (Critical) *</label>
                   <input

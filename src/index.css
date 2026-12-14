@@ -1508,6 +1508,375 @@ textarea.form-input {
   margin-bottom: var(--space-lg);
 }
 
+/* --- Keyboard Focus Ring --- */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--primary-600);
+  outline-offset: 2px;
+}
+
+/* --- Skeleton Loaders --- */
+.skeleton {
+  background: linear-gradient(90deg, #eceef2 25%, #f6f7f9 50%, #eceef2 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.4s infinite linear;
+  border-radius: var(--radius-sm);
+}
+
+.skeleton-text {
+  height: 14px;
+  width: 100%;
+}
+
+.skeleton-title {
+  height: 22px;
+  width: 45%;
+}
+
+/* --- Search Clear Button --- */
+.table-search-clear {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--text-tertiary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: all var(--transition-fast);
+}
+
+.table-search-clear:hover {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+/* --- Sidebar Quick Search & Alert Badge --- */
+.sidebar-quick-search {
+  margin: var(--space-sm) var(--space-sm) 0;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-primary);
+  background: var(--bg-primary);
+  color: var(--text-tertiary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  font-size: 0.82rem;
+  transition: all var(--transition-fast);
+}
+
+.sidebar-quick-search:hover {
+  border-color: var(--border-secondary);
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
+}
+
+.sidebar-kbd {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-primary);
+  color: var(--text-tertiary);
+}
+
+.sidebar-collapsed .sidebar-quick-search {
+  justify-content: center;
+  padding: 8px;
+}
+
+.sidebar-collapsed .sidebar-quick-search-label,
+.sidebar-collapsed .sidebar-kbd {
+  display: none;
+}
+
+.nav-badge {
+  margin-left: auto;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--radius-full);
+  background: var(--primary-700);
+  color: #ffffff;
+  font-size: 0.68rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sidebar-collapsed .nav-badge {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  font-size: 0.62rem;
+}
+
+/* --- Command Palette --- */
+.cmd-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(17, 24, 39, 0.45);
+  backdrop-filter: blur(4px);
+  z-index: 1500;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 10vh var(--space-md) var(--space-lg);
+  animation: fadeIn var(--transition-fast) ease-out;
+}
+
+.cmd-dialog {
+  width: 100%;
+  max-width: 580px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+  animation: slideUp var(--transition-fast) ease-out;
+}
+
+.cmd-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border-primary);
+}
+
+.cmd-input-wrap input {
+  flex: 1;
+  border: none;
+  background: transparent;
+  font-size: 0.98rem;
+  color: var(--text-primary);
+}
+
+.cmd-results {
+  max-height: 380px;
+  overflow-y: auto;
+  padding: 8px;
+}
+
+.cmd-section-label {
+  padding: 6px 10px 4px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-tertiary);
+}
+
+.cmd-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  padding: 9px 12px;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  font-size: 0.88rem;
+  transition: background var(--transition-fast);
+}
+
+.cmd-item:hover,
+.cmd-item.active {
+  background: var(--bg-tertiary);
+}
+
+.cmd-item-sub {
+  font-size: 0.75rem;
+  color: var(--text-tertiary);
+}
+
+/* --- Catalog Structured Filter Panel --- */
+.catalog-filter-panel {
+  background: var(--bg-card);
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-lg);
+  padding: var(--space-md) var(--space-lg);
+  margin-bottom: var(--space-lg);
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.catalog-filter-top {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  flex-wrap: wrap;
+}
+
+.catalog-filter-meta {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.catalog-count-pill {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--bg-tertiary);
+  padding: 5px 12px;
+  border-radius: var(--radius-full);
+}
+
+.catalog-filter-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-primary);
+}
+
+.catalog-filter-group {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.catalog-filter-label {
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-tertiary);
+  min-width: 72px;
+  flex-shrink: 0;
+}
+
+.catalog-segmented {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  background: var(--bg-primary);
+  padding: 3px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-primary);
+}
+
+.catalog-seg-btn {
+  padding: 5px 12px;
+  border-radius: var(--radius-sm);
+  font-size: 0.78rem;
+  font-weight: 600;
+  background: transparent;
+  color: var(--text-secondary);
+  transition: all var(--transition-fast);
+}
+
+.catalog-seg-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
+}
+
+.catalog-seg-btn.active {
+  background: var(--bg-secondary);
+  color: var(--primary-700);
+  box-shadow: var(--shadow-sm);
+}
+
+@media (max-width: 768px) {
+  .catalog-filter-panel {
+    padding: var(--space-md);
+  }
+  .catalog-filter-meta {
+    margin-left: 0;
+    width: 100%;
+    justify-content: space-between;
+  }
+  .catalog-filter-group {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+  }
+}
+
+/* --- Settings Catalog Taxonomy Split Panel --- */
+.taxonomy-split {
+  display: grid;
+  grid-template-columns: 240px 1fr;
+  min-height: 340px;
+}
+
+.taxonomy-sidebar {
+  border-right: 1px solid var(--border-primary);
+  background: var(--bg-primary);
+  display: flex;
+  flex-direction: column;
+  padding: 12px;
+  gap: 8px;
+}
+
+.taxonomy-cat-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.85rem;
+  font-weight: 600;
+  text-align: left;
+  transition: all var(--transition-fast);
+}
+
+.taxonomy-cat-btn:hover {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.taxonomy-cat-btn.active {
+  background: var(--bg-secondary);
+  color: var(--primary-700);
+  box-shadow: var(--shadow-sm);
+}
+
+.taxonomy-main {
+  padding: var(--space-lg);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: var(--space-md);
+}
+
+@media (max-width: 768px) {
+  .taxonomy-split {
+    grid-template-columns: 1fr;
+  }
+  .taxonomy-sidebar {
+    border-right: none;
+    border-bottom: 1px solid var(--border-primary);
+  }
+}
+
 @media (max-width: 768px) {
   .filter-toolbar {
     flex-direction: column !important;
@@ -1525,5 +1894,192 @@ textarea.form-input {
     display: none !important;
   }
 }
+
+/* --- Inventory Expanded Master Product Sub-Table --- */
+.data-table tr.inventory-subrow,
+.data-table tr.inventory-subrow:hover {
+  background: var(--bg-secondary);
+}
+
+.data-table td.inventory-subrow-cell {
+  padding: 4px var(--space-lg) var(--space-md) 44px;
+  background: var(--bg-secondary);
+  white-space: normal;
+  border-bottom: 1px solid var(--border-primary);
+}
+
+.inventory-subpanel {
+  background: var(--bg-primary);
+  border: 1px solid var(--border-primary);
+  border-left: 3px solid var(--primary-500);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+}
+
+.inventory-subpanel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+  padding: 10px 14px;
+  background: var(--bg-tertiary);
+  border-bottom: 1px solid var(--border-primary);
+}
+
+.inventory-subpanel-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.inventory-subpanel-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-primary);
+}
+
+.inventory-subpanel-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  background: transparent;
+  color: var(--primary-700);
+  border: 1px dashed var(--primary-500);
+  cursor: pointer;
+  transition: background var(--transition-fast);
+}
+
+.inventory-subpanel-pill-btn:hover {
+  background: var(--bg-secondary);
+}
+
+.inventory-subtable-wrap {
+  overflow-x: auto;
+}
+
+.data-table .inventory-subtable {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.data-table .inventory-subtable th {
+  padding: 8px 14px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-tertiary);
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border-primary);
+  cursor: default;
+  white-space: nowrap;
+}
+
+.data-table .inventory-subtable th:hover {
+  color: var(--text-tertiary);
+}
+
+.data-table .inventory-subtable td {
+  padding: 10px 14px;
+  font-size: 0.83rem;
+  color: var(--text-secondary);
+  border-bottom: 1px solid var(--border-secondary);
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.data-table .inventory-subtable tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.data-table .inventory-subtable tbody tr:hover {
+  background: var(--bg-secondary);
+}
+
+.inventory-code-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-secondary);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--text-primary);
+}
+
+.inventory-code-prefix {
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--text-tertiary);
+}
+
+.inventory-subpanel-empty {
+  padding: 18px 14px;
+  text-align: center;
+  font-size: 0.84rem;
+  color: var(--text-tertiary);
+}
+
+.inventory-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.inventory-toggle-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: var(--radius-md);
+  font-size: 0.82rem;
+  font-weight: 600;
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-primary);
+  cursor: pointer;
+  transition: all var(--transition-fast);
+  white-space: nowrap;
+}
+
+.inventory-toggle-pill:hover {
+  border-color: var(--border-secondary);
+  color: var(--text-primary);
+}
+
+.inventory-toggle-pill.active {
+  background: rgba(245, 158, 11, 0.12);
+  color: var(--status-warning);
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+@media (max-width: 768px) {
+  .data-table td.inventory-subrow-cell {
+    padding: 4px var(--space-sm) var(--space-sm);
+  }
+}
+
 
 

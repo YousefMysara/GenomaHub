@@ -1,9 +1,12 @@
-import { Suspense, lazy, useState } from 'react'
-import { Routes, Route, Navigate } from 'react-router-dom'
-import { Menu } from 'lucide-react'
+import { Suspense, lazy, useEffect, useState } from 'react'
+import { Routes, Route, Navigate, useLocation } from 'react-router-dom'
+import { Menu, Search } from 'lucide-react'
 import Sidebar from './components/Sidebar'
 import ErrorBoundary from './components/ErrorBoundary'
+import CommandPalette from './components/CommandPalette'
+import { DashboardSkeleton } from './components/Skeleton'
 import { ToastProvider } from './contexts/ToastContext'
+import { supabase } from './lib/supabase'
 
 const Dashboard = lazy(() => import('./pages/Dashboard'))
 const Catalog = lazy(() => import('./pages/Catalog'))
@@ -17,17 +20,60 @@ const Invoices = lazy(() => import('./pages/Invoices'))
 const SalesPipeline = lazy(() => import('./pages/SalesPipeline'))
 const Settings = lazy(() => import('./pages/Settings'))
 
-function PageLoader() {
-  return (
-    <div style={{ padding: 'var(--space-2xl)', textAlign: 'center', color: 'var(--text-tertiary)' }}>
-      Loading module...
-    </div>
-  )
-}
+const PAGE_TITLES: Array<{ prefix: string; title: string }> = [
+  { prefix: '/catalog', title: 'Catalog' },
+  { prefix: '/inventory', title: 'Inventory' },
+  { prefix: '/quotations', title: 'Quotations' },
+  { prefix: '/invoices', title: 'Invoices' },
+  { prefix: '/sales-pipeline', title: 'Sales Pipeline' },
+  { prefix: '/organizations', title: 'Organizations' },
+  { prefix: '/alerts', title: 'Alerts & Analytics' },
+  { prefix: '/settings', title: 'Settings' },
+]
 
 export default function App() {
   const [collapsed, setCollapsed] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
+  const [cmdOpen, setCmdOpen] = useState(false)
+  const [alertCount, setAlertCount] = useState(0)
+  const location = useLocation()
+
+  // Update browser tab title on route change
+  useEffect(() => {
+    const matched = PAGE_TITLES.find(
+      (entry) =>
+        location.pathname === entry.prefix || location.pathname.startsWith(`${entry.prefix}/`)
+    )
+    document.title = matched
+      ? `${matched.title} — GENOMA`
+      : 'Dashboard — GENOMA'
+  }, [location.pathname])
+
+  // Global Ctrl+K / Cmd+K shortcut for Command Palette
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setCmdOpen((prev) => !prev)
+      }
+    }
+    document.addEventListener('keydown', handleKeyDown)
+    return () => document.removeEventListener('keydown', handleKeyDown)
+  }, [])
+
+  // Fetch active alert count for sidebar badge
+  useEffect(() => {
+    let cancelled = false
+    supabase
+      .from('v_critical_alerts')
+      .select('*', { count: 'exact', head: true })
+      .then(({ count }) => {
+        if (!cancelled && typeof count === 'number') setAlertCount(count)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [location.pathname])
 
   return (
     <ToastProvider>
@@ -49,7 +95,15 @@ export default function App() {
               style={{ height: '32px', objectFit: 'contain' }}
             />
           </div>
-          <div style={{ width: 40 }} />
+          <button
+            type="button"
+            className="mobile-menu-btn"
+            onClick={() => setCmdOpen(true)}
+            title="Quick Search (Ctrl+K)"
+            aria-label="Open quick search"
+          >
+            <Search size={19} />
+          </button>
         </header>
 
         {mobileOpen && (
@@ -61,11 +115,13 @@ export default function App() {
           onToggle={() => setCollapsed(!collapsed)}
           mobileOpen={mobileOpen}
           onMobileClose={() => setMobileOpen(false)}
+          onOpenCommandPalette={() => setCmdOpen(true)}
+          alertCount={alertCount}
         />
 
         <main className={`main-content ${collapsed ? 'collapsed' : ''}`}>
           <ErrorBoundary>
-            <Suspense fallback={<PageLoader />}>
+            <Suspense fallback={<DashboardSkeleton />}>
               <Routes>
                 <Route path="/" element={<Dashboard />} />
                 <Route path="/catalog" element={<Catalog />} />
@@ -83,6 +139,8 @@ export default function App() {
             </Suspense>
           </ErrorBoundary>
         </main>
+
+        <CommandPalette key={cmdOpen ? 'cmd-open' : 'cmd-closed'} isOpen={cmdOpen} onClose={() => setCmdOpen(false)} />
       </div>
     </ToastProvider>
   )

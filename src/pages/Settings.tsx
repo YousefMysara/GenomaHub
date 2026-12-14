@@ -17,18 +17,25 @@ import {
 } from 'lucide-react'
 import Modal from '../components/Modal'
 import ConfirmModal from '../components/ConfirmModal'
+import CatalogTaxonomyEditor from '../components/settings/CatalogTaxonomyEditor'
 import { supabase } from '../lib/supabase'
 import { useToast } from '../contexts/useToast'
-import { DEFAULT_PAYMENT_TERMS } from '../lib/taxonomy'
+import {
+  DEFAULT_PAYMENT_TERMS,
+  DEFAULT_TAXONOMY,
+  parseTaxonomyFromSetting,
+  type CatalogTaxonomy,
+} from '../lib/taxonomy'
 import { convertToEGP, DEFAULT_FX_RATES, parseRatesFromSettings } from '../lib/fx'
-import { reorderVisibleStages, type EditableStage } from '../lib/pipeline'
-import type { Brand, PipelineStage, Product } from '../types/models'
+import { getStageType, reorderVisibleStages, type EditableStage } from '../lib/pipeline'
+import type { Brand, PipelineStage, Product, StageType } from '../types/models'
 
 const STAGE_COLORS = ['#6366f1', '#3b82f6', '#0ea5e9', '#f59e0b', '#f97316', '#22c55e', '#ef4444']
 
 export default function Settings() {
   const { addToast } = useToast()
-  const [activeTab, setActiveTab] = useState<'brands' | 'pipeline' | 'general' | 'users'>('pipeline')
+  const [activeTab, setActiveTab] = useState<'brands' | 'pipeline' | 'catalog' | 'general' | 'users'>('pipeline')
+  const [catalogTaxonomy, setCatalogTaxonomy] = useState<CatalogTaxonomy>(DEFAULT_TAXONOMY)
 
   // Brands
   const [brands, setBrands] = useState<Brand[]>([])
@@ -96,6 +103,7 @@ export default function Settings() {
         if (r.key === 'USD_to_EGP') rates.USD_to_EGP = r.value
         if (r.key === 'EUR_to_EGP') rates.EUR_to_EGP = r.value
         if (r.key === 'payment_terms' && r.value) setPaymentTerms(r.value)
+        if (r.key === 'catalog_taxonomy') setCatalogTaxonomy(parseTaxonomyFromSetting(r.value))
       })
       setFxRates(rates)
     }
@@ -245,19 +253,36 @@ export default function Settings() {
           hasError = true
         }
       } else if (s._new) {
-        const { error } = await supabase
+        const stageType = getStageType(s)
+        const prob = typeof s.probability === 'number' ? s.probability : stageType === 'won' ? 100 : stageType === 'lost' ? 0 : 25
+        let { error } = await supabase
           .from('pipeline_stages')
-          .insert([{ name: s.name.trim(), position: s.position, color: s.color }])
+          .insert([{ name: s.name.trim(), position: s.position, color: s.color, stage_type: stageType, probability: prob }])
+        if (error?.message?.includes('schema cache')) {
+          const retry = await supabase
+            .from('pipeline_stages')
+            .insert([{ name: s.name.trim(), position: s.position, color: s.color }])
+          error = retry.error
+        }
         if (error) {
           console.error(error)
           hasError = true
         }
       } else {
         const nextName = s.name.trim()
-        const { error } = await supabase
+        const stageType = getStageType(s)
+        const prob = typeof s.probability === 'number' ? s.probability : stageType === 'won' ? 100 : stageType === 'lost' ? 0 : 25
+        let { error } = await supabase
           .from('pipeline_stages')
-          .update({ name: nextName, position: s.position, color: s.color })
+          .update({ name: nextName, position: s.position, color: s.color, stage_type: stageType, probability: prob })
           .eq('id', s.id)
+        if (error?.message?.includes('schema cache')) {
+          const retry = await supabase
+            .from('pipeline_stages')
+            .update({ name: nextName, position: s.position, color: s.color })
+            .eq('id', s.id)
+          error = retry.error
+        }
         if (error) {
           console.error(error)
           hasError = true
@@ -296,6 +321,8 @@ export default function Settings() {
           name: 'New Stage',
           position: visibleCount,
           color: STAGE_COLORS[visibleCount % STAGE_COLORS.length],
+          stage_type: 'open',
+          probability: 25,
           _new: true,
         },
       ]
@@ -413,8 +440,8 @@ export default function Settings() {
             borderBottom: '1px solid var(--border-primary)',
           }}
         >
-          {(['Brands', 'Pipeline', 'General', 'Users'] as const).map((tab) => {
-            const key = tab.toLowerCase() as 'brands' | 'pipeline' | 'general' | 'users'
+          {(['Brands', 'Pipeline', 'Catalog', 'General', 'Users'] as const).map((tab) => {
+            const key = tab.toLowerCase() as 'brands' | 'pipeline' | 'catalog' | 'general' | 'users'
             return (
               <button
                 type="button"
@@ -693,6 +720,39 @@ export default function Settings() {
                         onChange={(e) => updateStageField(s.id, { name: e.target.value })}
                         style={{ flex: 1, padding: '4px 8px', fontSize: '0.9rem' }}
                       />
+                      <select
+                        className="form-input"
+                        aria-label={`Stage type for ${s.name}`}
+                        value={getStageType(s)}
+                        onChange={(e) => {
+                          const nextType = e.target.value as StageType
+                          updateStageField(s.id, {
+                            stage_type: nextType,
+                            probability:
+                              nextType === 'won' ? 100 : nextType === 'lost' ? 0 : s.probability ?? 25,
+                          })
+                        }}
+                        style={{ width: 105, padding: '4px 26px 4px 8px', fontSize: '0.8rem' }}
+                      >
+                        <option value="open">Open</option>
+                        <option value="won">Won</option>
+                        <option value="lost">Lost</option>
+                      </select>
+                      <input
+                        type="number"
+                        min="0"
+                        max="100"
+                        aria-label={`Win probability % for ${s.name}`}
+                        title="Win probability (%)"
+                        className="form-input"
+                        value={s.probability ?? (getStageType(s) === 'won' ? 100 : getStageType(s) === 'lost' ? 0 : 25)}
+                        onChange={(e) =>
+                          updateStageField(s.id, {
+                            probability: Math.max(0, Math.min(100, parseInt(e.target.value, 10) || 0)),
+                          })
+                        }
+                        style={{ width: 64, padding: '4px 6px', fontSize: '0.8rem', textAlign: 'center' }}
+                      />
                       <button
                         type="button"
                         className="btn-icon"
@@ -762,6 +822,14 @@ export default function Settings() {
               </div>
             )}
           </div>
+        )}
+
+        {activeTab === 'catalog' && (
+          <CatalogTaxonomyEditor
+            key={JSON.stringify(catalogTaxonomy)}
+            initialTaxonomy={catalogTaxonomy}
+            onSaved={(next) => setCatalogTaxonomy(next)}
+          />
         )}
 
         {activeTab === 'general' && (

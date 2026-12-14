@@ -16,6 +16,14 @@ import {
 import ProductFormModal, { type AccessoryOption } from '../components/ProductFormModal'
 import { supabase } from '../lib/supabase'
 import { DEFAULT_FX_RATES, parseRatesFromSettings } from '../lib/fx'
+import {
+  DEFAULT_TAXONOMY,
+  getFormCapabilities,
+  getTypeBadgeClass,
+  isSerialTrackedType,
+  parseTaxonomyFromSetting,
+  type CatalogTaxonomy,
+} from '../lib/taxonomy'
 import { getDaysUntil } from '../lib/formatters'
 import type { Brand, FxRates, InventoryBatch, Product } from '../types/models'
 
@@ -49,18 +57,28 @@ export default function ProductDetails() {
   const [brands, setBrands] = useState<Brand[]>([])
   const [availableAccessories, setAvailableAccessories] = useState<AccessoryOption[]>([])
   const [rates, setRates] = useState<FxRates>(DEFAULT_FX_RATES)
+  const [taxonomy, setTaxonomy] = useState<CatalogTaxonomy>(DEFAULT_TAXONOMY)
 
   const fetchDetails = useCallback(async (showSpinner = false) => {
     if (!id) return
     if (showSpinner) setLoading(true)
     try {
-      const [productRes, batchesRes] = await Promise.all([
+      const [productRes, batchesRes, settingsRes] = await Promise.all([
         supabase.from('products').select('*, brand:brands(*)').eq('id', id).single(),
         supabase.from('inventory').select('*').eq('product_id', id).order('updated_at', { ascending: false }),
+        supabase.from('settings').select('key, value'),
       ])
 
       if (productRes.error) throw productRes.error
       if (batchesRes.error) throw batchesRes.error
+
+      let activeTaxonomy = DEFAULT_TAXONOMY
+      if (settingsRes.data) {
+        setRates(parseRatesFromSettings(settingsRes.data))
+        const taxRow = settingsRes.data.find((r: { key: string; value: string }) => r.key === 'catalog_taxonomy')
+        activeTaxonomy = parseTaxonomyFromSetting(taxRow?.value)
+        setTaxonomy(activeTaxonomy)
+      }
 
       const pData = productRes.data as Product
       setProduct(pData)
@@ -69,7 +87,7 @@ export default function ProductDetails() {
       setAllBatches(iData)
       setInventory(iData.filter((b) => b.status === 'Available'))
 
-      if (pData.item_type === 'Instrument') {
+      if (isSerialTrackedType(pData.item_type, activeTaxonomy)) {
         const { data: rels } = await supabase
           .from('product_relations')
           .select('child_product_id, products!child_product_id(id, name, item_code, base_price)')
@@ -97,12 +115,21 @@ export default function ProductDetails() {
   const openEdit = async () => {
     const [bRes, aRes, sRes] = await Promise.all([
       supabase.from('brands').select('*').order('name'),
-      supabase.from('products').select('id, name, item_code, brand_id').neq('item_type', 'Instrument').order('name'),
+      supabase.from('products').select('id, name, item_code, brand_id, item_type').order('name'),
       supabase.from('settings').select('key, value'),
     ])
+    let activeTaxonomy = taxonomy
+    if (sRes.data) {
+      setRates(parseRatesFromSettings(sRes.data))
+      const taxRow = sRes.data.find((r: { key: string; value: string }) => r.key === 'catalog_taxonomy')
+      activeTaxonomy = parseTaxonomyFromSetting(taxRow?.value)
+      setTaxonomy(activeTaxonomy)
+    }
     if (bRes.data) setBrands(bRes.data as Brand[])
-    if (aRes.data) setAvailableAccessories(aRes.data as AccessoryOption[])
-    if (sRes.data) setRates(parseRatesFromSettings(sRes.data))
+    if (aRes.data) {
+      const rows = aRes.data as Array<AccessoryOption & { item_type?: string }>
+      setAvailableAccessories(rows.filter((r) => !isSerialTrackedType(r.item_type, activeTaxonomy)))
+    }
     setShowEditModal(true)
   }
 
@@ -165,7 +192,7 @@ export default function ProductDetails() {
     ['Packaging', product.packaging_size],
     ['License Type', product.license_type],
     ['Delivery', product.delivery_method],
-    product.item_type === 'Labware'
+    getFormCapabilities(product.item_type, product.category, taxonomy).showSterility
       ? ['Sterility', product.sterility ? 'Sterile' : 'Non-Sterile']
       : null,
     product.storage_conditions ? ['Storage', product.storage_conditions] : null,
@@ -191,13 +218,7 @@ export default function ProductDetails() {
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-sm)', marginBottom: 2 }}>
               <span
-                className={`badge ${
-                  product.item_type === 'Instrument'
-                    ? 'badge-equipment'
-                    : product.item_type === 'License'
-                      ? 'badge-info'
-                      : 'badge-kit'
-                }`}
+                className={`badge ${getTypeBadgeClass(product.item_type, taxonomy)}`}
                 style={{ fontSize: '0.7rem' }}
               >
                 {product.item_type}
@@ -301,7 +322,7 @@ export default function ProductDetails() {
             </div>
           )}
 
-          {product.item_type === 'Instrument' && accessories.length > 0 && (
+          {isSerialTrackedType(product.item_type, taxonomy) && accessories.length > 0 && (
             <div className="card" style={{ padding: 'var(--space-md)' }}>
               <div
                 style={{
@@ -520,7 +541,7 @@ export default function ProductDetails() {
                           }}
                         >
                           <div style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-accent)' }}>
-                            {product.item_type === 'Instrument'
+                            {isSerialTrackedType(product.item_type, taxonomy)
                               ? `SN: ${b.serial_number || 'N/A'}`
                               : `LOT: ${b.lot_number || 'N/A'}`}
                           </div>
@@ -636,7 +657,7 @@ export default function ProductDetails() {
               <thead style={{ position: 'sticky', top: 0, zIndex: 1, background: 'var(--bg-primary)' }}>
                 <tr>
                   <th style={{ minWidth: 160 }}>
-                    {product.item_type === 'Instrument' ? 'Serial Number' : 'LOT / Batch'}
+                    {isSerialTrackedType(product.item_type, taxonomy) ? 'Serial Number' : 'LOT / Batch'}
                   </th>
                   <th>Status</th>
                   <th>Qty</th>
@@ -679,7 +700,7 @@ export default function ProductDetails() {
                             color: 'var(--text-accent)',
                           }}
                         >
-                          {product.item_type === 'Instrument'
+                          {isSerialTrackedType(product.item_type, taxonomy)
                             ? batch.serial_number || '—'
                             : batch.lot_number || '—'}
                         </td>
@@ -754,6 +775,7 @@ export default function ProductDetails() {
         brands={brands}
         availableAccessories={availableAccessories}
         rates={rates}
+        taxonomy={taxonomy}
         onSaved={() => void fetchDetails()}
       />
     </div>

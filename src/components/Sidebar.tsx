@@ -10,6 +10,7 @@ import {
   ChevronRight,
   Receipt,
   Target,
+  Search,
   Settings as SettingsIcon,
   type LucideIcon,
 } from 'lucide-react'
@@ -37,9 +38,18 @@ interface SidebarProps {
   onToggle: () => void
   mobileOpen: boolean
   onMobileClose?: () => void
+  onOpenCommandPalette?: () => void
+  alertCount?: number
 }
 
-export default function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: SidebarProps) {
+export default function Sidebar({
+  collapsed,
+  onToggle,
+  mobileOpen,
+  onMobileClose,
+  onOpenCommandPalette,
+  alertCount = 0,
+}: SidebarProps) {
   const location = useLocation()
 
   return (
@@ -62,6 +72,22 @@ export default function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose
         </div>
       </div>
 
+      {onOpenCommandPalette && (
+        <button
+          type="button"
+          className="sidebar-quick-search"
+          onClick={onOpenCommandPalette}
+          title="Quick Jump & Search (Ctrl+K)"
+          aria-label="Quick Jump and Search"
+        >
+          <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <Search size={15} aria-hidden="true" />
+            <span className="sidebar-quick-search-label">Quick Search...</span>
+          </span>
+          <span className="sidebar-kbd">Ctrl+K</span>
+        </button>
+      )}
+
       <nav className="sidebar-nav">
         {navItems.map((item) => {
           const Icon = item.icon
@@ -81,6 +107,11 @@ export default function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose
             >
               <Icon size={20} className="nav-item-icon" aria-hidden="true" />
               <span className="nav-item-text">{item.label}</span>
+              {item.path === '/alerts' && alertCount > 0 && (
+                <span className="nav-badge" aria-label={`${alertCount} active alerts`}>
+                  {alertCount > 99 ? '99+' : alertCount}
+                </span>
+              )}
               {isActive && <div className="nav-indicator" />}
             </NavLink>
           )

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { AlertTriangle, Clock, DollarSign, Package, TrendingDown, ArrowDown, RefreshCw } from 'lucide-react'
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell } from 'recharts'
+import { DashboardSkeleton } from '../components/Skeleton'
 import { supabase } from '../lib/supabase'
 import { getDaysUntil } from '../lib/formatters'
 import type { CriticalAlertRow } from '../types/models'
@@ -115,14 +116,7 @@ export default function Alerts() {
   }, [fetchAlerts])
 
   if (loading) {
-    return (
-      <div className="animate-fade-in">
-        <div className="page-header">
-          <h1>Alerts & Analytics</h1>
-          <p>Loading alert data...</p>
-        </div>
-      </div>
-    )
+    return <DashboardSkeleton />
   }
 
   const valuationMap: Record<string, { category: string; value: number; count: number }> = {}

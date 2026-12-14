@@ -194,11 +194,15 @@ export interface Invoice {
   lineItems?: InvoiceItem[]
 }
 
+export type StageType = 'open' | 'won' | 'lost'
+
 export interface PipelineStage {
   id: string
   name: string
   position: number
   color: string
+  stage_type?: StageType | string
+  probability?: number
   created_at?: string
 }
 
@@ -216,6 +220,10 @@ export interface Lead {
   quotation_id?: string | null
   invoice_id?: string | null
   notes?: string | null
+  closed_at?: string | null
+  lost_reason?: string | null
+  next_follow_up_date?: string | null
+  next_action?: string | null
   created_at?: string
   updated_at?: string
   clients?: Pick<Client, 'id' | 'name'> | null

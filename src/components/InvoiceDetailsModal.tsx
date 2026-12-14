@@ -4,6 +4,7 @@ import { CheckCircle, Trash2, Edit, Download, Loader } from 'lucide-react'
 import { generateInvoicePDF } from '../lib/generateInvoicePDF'
 import { useToast } from '../contexts/useToast'
 import { formatDateLabel } from '../lib/formatters'
+import { DEFAULT_TAXONOMY, isSerialTrackedType, type CatalogTaxonomy } from '../lib/taxonomy'
 import type { Invoice } from '../types/models'
 
 interface InvoiceDetailsModalProps {
@@ -12,6 +13,7 @@ interface InvoiceDetailsModalProps {
   onFinalize?: (invoice: Invoice) => void
   onEdit?: (invoice: Invoice) => void
   onDelete?: (invoice: Invoice) => void
+  taxonomy?: CatalogTaxonomy
 }
 
 export default function InvoiceDetailsModal({
@@ -20,6 +22,7 @@ export default function InvoiceDetailsModal({
   onFinalize,
   onEdit,
   onDelete,
+  taxonomy = DEFAULT_TAXONOMY,
 }: InvoiceDetailsModalProps) {
   const [downloading, setDownloading] = useState(false)
   const { addToast } = useToast()
@@ -145,7 +148,7 @@ export default function InvoiceDetailsModal({
                       color: 'var(--text-secondary)',
                     }}
                   >
-                    {(li.item_type || li.products?.item_type) === 'Instrument'
+                    {isSerialTrackedType(li.item_type || li.products?.item_type, taxonomy)
                       ? `SN: ${li.serial_number || li.inventory?.serial_number || 'N/A'}`
                       : `LOT: ${li.lot_number || li.inventory?.lot_number || 'N/A'}`}
                   </td>
