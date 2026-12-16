@@ -25,7 +25,7 @@ import {
   type CatalogTaxonomy,
 } from '../lib/taxonomy'
 import { getDaysUntil } from '../lib/formatters'
-import type { Brand, FxRates, InventoryBatch, Product } from '../types/models'
+import type { Brand, FxRates, InventoryBatch, InventoryMovement, Product } from '../types/models'
 
 const STATUS_STYLE: Record<string, { badge: string; border: string }> = {
   Available: { badge: 'badge-success', border: 'var(--status-success)' },
@@ -45,6 +45,7 @@ export default function ProductDetails() {
   const [product, setProduct] = useState<Product | null>(null)
   const [inventory, setInventory] = useState<InventoryBatch[]>([])
   const [allBatches, setAllBatches] = useState<InventoryBatch[]>([])
+  const [movements, setMovements] = useState<InventoryMovement[]>([])
   const [accessories, setAccessories] = useState<LinkedAccessory[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -86,6 +87,19 @@ export default function ProductDetails() {
       const iData = (batchesRes.data || []) as InventoryBatch[]
       setAllBatches(iData)
       setInventory(iData.filter((b) => b.status === 'Available'))
+
+      // Best-effort audit ledger fetch (silent if supabase_inventory_upgrade.sql is not run yet)
+      const { data: movData, error: movErr } = await supabase
+        .from('inventory_movements')
+        .select('*')
+        .eq('product_id', id)
+        .order('created_at', { ascending: false })
+        .limit(40)
+      if (!movErr && movData) {
+        setMovements(movData as InventoryMovement[])
+      } else {
+        setMovements([])
+      }
 
       if (isSerialTrackedType(pData.item_type, activeTaxonomy)) {
         const { data: rels } = await supabase
@@ -761,6 +775,71 @@ export default function ProductDetails() {
                     )
                   })
                 )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {movements.length > 0 && (
+        <div className="card" style={{ padding: 'var(--space-md)', marginTop: 'var(--space-lg)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 'var(--space-md)' }}>
+            <History size={16} style={{ color: 'var(--primary-700)' }} />
+            <span style={{ fontWeight: 700, fontSize: '0.95rem' }}>Stock Movement Audit Log</span>
+            <span style={{ fontSize: '0.78rem', color: 'var(--text-tertiary)' }}>
+              Latest {movements.length} recorded changes
+            </span>
+          </div>
+          <div style={{ overflowX: 'auto', maxHeight: 320, overflowY: 'auto' }}>
+            <table className="data-table" style={{ fontSize: '0.83rem' }}>
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Action</th>
+                  <th style={{ textAlign: 'center' }}>Delta</th>
+                  <th style={{ textAlign: 'center' }}>New Qty</th>
+                  <th>Location</th>
+                  <th>Reason / Reference</th>
+                </tr>
+              </thead>
+              <tbody>
+                {movements.map((m) => (
+                  <tr key={m.id}>
+                    <td style={{ color: 'var(--text-tertiary)', fontSize: '0.78rem' }}>
+                      {new Date(m.created_at).toLocaleString()}
+                    </td>
+                    <td>
+                      <span className="badge badge-info" style={{ fontSize: '0.7rem' }}>
+                        {m.movement_type}
+                      </span>
+                    </td>
+                    <td
+                      style={{
+                        textAlign: 'center',
+                        fontWeight: 700,
+                        color:
+                          m.quantity_delta > 0
+                            ? 'var(--status-success)'
+                            : m.quantity_delta < 0
+                              ? 'var(--status-danger)'
+                              : 'var(--text-tertiary)',
+                      }}
+                    >
+                      {m.quantity_delta > 0 ? `+${m.quantity_delta}` : m.quantity_delta}
+                    </td>
+                    <td style={{ textAlign: 'center', fontWeight: 600 }}>
+                      {m.new_qty ?? '—'}
+                    </td>
+                    <td style={{ color: 'var(--text-secondary)' }}>
+                      {m.from_location && m.to_location && m.from_location !== m.to_location
+                        ? `${m.from_location} → ${m.to_location}`
+                        : m.to_location || m.from_location || '—'}
+                    </td>
+                    <td style={{ color: 'var(--text-tertiary)' }}>
+                      {m.reason || m.reference_number || '—'}
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>

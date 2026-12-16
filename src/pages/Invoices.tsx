@@ -10,7 +10,8 @@ import { supabase } from '../lib/supabase'
 import { useToast } from '../contexts/useToast'
 import { generateInvoicePDF } from '../lib/generateInvoicePDF'
 import { fetchEnrichedInvoice } from '../services/enrichment'
-import { generateInvoiceNumber } from '../lib/formatters'
+import { generateInvoiceNumber, getDaysUntil } from '../lib/formatters'
+import { getFefoRecommendedBatchId, isBatchExpired, sortBatchesFEFO } from '../lib/inventoryUtils'
 import { linkInvoiceToLead } from '../services/pipelineService'
 import {
   DEFAULT_TAXONOMY,
@@ -78,6 +79,7 @@ export default function Invoices() {
   const [productSearch, setProductSearch] = useState('')
   const [showProductDropdown, setShowProductDropdown] = useState(false)
   const [taxonomy, setTaxonomy] = useState<CatalogTaxonomy>(DEFAULT_TAXONOMY)
+  const [nowMs] = useState(() => Date.now())
   const dropdownRef = useRef<HTMLDivElement>(null)
 
   const fetchInvoices = useCallback(async (showSpinner = false) => {
@@ -121,7 +123,10 @@ export default function Invoices() {
     const enrichedProducts: ProductWithBatches[] = ((pRes.data || []) as Product[]).map((p) => ({
       ...p,
       brand_name: p.brands?.name || null,
-      available_batches: batches.filter((b) => b.product_id === p.id),
+      available_batches: sortBatchesFEFO(
+        batches.filter((b) => b.product_id === p.id),
+        Date.now()
+      ),
     }))
     setAllProducts(enrichedProducts)
 
@@ -817,34 +822,62 @@ export default function Invoices() {
                           No available batches
                         </div>
                       )}
-                      {p.available_batches.map((batch) => (
-                        <div
-                          key={batch.id}
-                          className="row-hover"
-                          style={{
-                            padding: '6px 12px 6px 24px',
-                            cursor: 'pointer',
-                            display: 'flex',
-                            justifyContent: 'space-between',
-                            alignItems: 'center',
-                            fontSize: '0.8rem',
-                            borderBottom: '1px solid var(--border-primary)',
-                          }}
-                          onClick={() => addLineItem(p, batch)}
-                        >
-                          <span style={{ fontFamily: 'var(--font-mono)' }}>
-                            {isSerialTrackedType(p.item_type, taxonomy)
-                              ? `SN: ${batch.serial_number || 'N/A'}`
-                              : `LOT: ${batch.lot_number || 'N/A'}`}{' '}
-                            <span style={{ color: 'var(--text-tertiary)', marginLeft: 8 }}>
-                              Qty: {batch.quantity}
-                            </span>
-                          </span>
-                          <span className="badge badge-success" style={{ fontSize: '0.65rem' }}>
-                            + Add
-                          </span>
-                        </div>
-                      ))}
+                      {(() => {
+                        const fefoId =
+                          p.available_batches.length > 1
+                            ? getFefoRecommendedBatchId(p.available_batches, nowMs)
+                            : null
+                        return p.available_batches.map((batch) => {
+                          const expired = isBatchExpired(batch.expiry_date, nowMs)
+                          const days = getDaysUntil(batch.expiry_date, nowMs)
+                          const isFefoPick = batch.id === fefoId
+                          return (
+                            <div
+                              key={batch.id}
+                              className="row-hover"
+                              style={{
+                                padding: '6px 12px 6px 24px',
+                                cursor: 'pointer',
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                gap: 8,
+                                fontSize: '0.8rem',
+                                borderBottom: '1px solid var(--border-primary)',
+                                opacity: expired ? 0.72 : 1,
+                              }}
+                              onClick={() => addLineItem(p, batch)}
+                            >
+                              <span style={{ fontFamily: 'var(--font-mono)', display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                                <span>
+                                  {isSerialTrackedType(p.item_type, taxonomy)
+                                    ? `SN: ${batch.serial_number || 'N/A'}`
+                                    : `LOT: ${batch.lot_number || 'N/A'}`}
+                                </span>
+                                <span style={{ color: 'var(--text-tertiary)' }}>Qty: {batch.quantity}</span>
+                                {batch.expiry_date && (
+                                  <span style={{ color: expired ? 'var(--status-danger)' : days !== null && days <= 30 ? 'var(--status-warning)' : 'var(--text-tertiary)' }}>
+                                    · Exp {batch.expiry_date}
+                                  </span>
+                                )}
+                                {isFefoPick && (
+                                  <span className="badge badge-info" style={{ fontSize: '0.62rem', padding: '1px 6px' }}>
+                                    FEFO First
+                                  </span>
+                                )}
+                                {expired && (
+                                  <span className="badge badge-danger" style={{ fontSize: '0.62rem', padding: '1px 6px' }}>
+                                    Expired
+                                  </span>
+                                )}
+                              </span>
+                              <span className="badge badge-success" style={{ fontSize: '0.65rem', flexShrink: 0 }}>
+                                + Add
+                              </span>
+                            </div>
+                          )
+                        })
+                      })()}
                     </div>
                   ))}
                   {matchingProducts.length === 0 && (

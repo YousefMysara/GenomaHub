@@ -3,17 +3,22 @@ import {
   Plus,
   Edit2,
   AlertTriangle,
+  ArrowRightLeft,
   ChevronDown,
   ChevronRight,
+  ChevronsUpDown,
   CheckCircle,
   Clock,
+  Download,
   Trash2,
   Eye,
   EyeOff,
   MapPin,
   Package,
+  Printer,
   RefreshCw,
   RotateCcw,
+  SlidersHorizontal,
 } from 'lucide-react'
 import Modal from '../components/Modal'
 import SearchInput from '../components/SearchInput'
@@ -31,6 +36,14 @@ import {
   type CatalogTaxonomy,
 } from '../lib/taxonomy'
 import { getDaysUntil } from '../lib/formatters'
+import {
+  buildInventoryCsv,
+  calculateInventorySummary,
+  parseSerialList,
+  recordInventoryMovement,
+  triggerCsvDownload,
+} from '../lib/inventoryUtils'
+import { downloadInventoryLabelPDF } from '../lib/printInventoryLabel'
 import type { InventoryBatch, Product } from '../types/models'
 
 interface EnrichedInventoryProduct extends Product {
@@ -62,11 +75,15 @@ export default function Inventory() {
   const [typeFilter, setTypeFilter] = useState('All')
   const [stockFilter, setStockFilter] = useState('All')
   const [brandFilter, setBrandFilter] = useState('All')
+  const [locationFilter, setLocationFilter] = useState('All')
   const [showInactive, setShowInactive] = useState(false)
 
   const [expandedRows, setExpandedRows] = useState<Set<string>>(new Set())
   const [showModal, setShowModal] = useState(false)
   const [submitting, setSubmitting] = useState(false)
+  const [serialMode, setSerialMode] = useState<'single' | 'bulk'>('single')
+  const [bulkSerials, setBulkSerials] = useState('')
+  const [quarantiningExpired, setQuarantiningExpired] = useState(false)
 
   const [selectedProduct, setSelectedProduct] = useState<EnrichedInventoryProduct | null>(null)
   const [editingBatch, setEditingBatch] = useState<InventoryBatch | null>(null)
@@ -79,6 +96,24 @@ export default function Inventory() {
   const [deleteReason, setDeleteReason] = useState('')
   const [showDeleteModal, setShowDeleteModal] = useState(false)
   const [removing, setRemoving] = useState(false)
+
+  const [adjustTarget, setAdjustTarget] = useState<{
+    product: EnrichedInventoryProduct
+    batch: InventoryBatch
+  } | null>(null)
+  const [adjustMode, setAdjustMode] = useState<'delta' | 'set'>('delta')
+  const [adjustValue, setAdjustValue] = useState('-1')
+  const [adjustReason, setAdjustReason] = useState('')
+  const [adjusting, setAdjusting] = useState(false)
+
+  const [transferTarget, setTransferTarget] = useState<{
+    product: EnrichedInventoryProduct
+    batch: InventoryBatch
+  } | null>(null)
+  const [transferLocation, setTransferLocation] = useState('')
+  const [transferQty, setTransferQty] = useState('1')
+  const [transferReason, setTransferReason] = useState('')
+  const [transferring, setTransferring] = useState(false)
 
   const [form, setForm] = useState({
     product_id: '',
@@ -160,6 +195,21 @@ export default function Inventory() {
     [catalogItems]
   )
 
+  const warehouseLocations = useMemo(() => {
+    const locs = new Set<string>()
+    for (const item of catalogItems) {
+      for (const b of item.batches) {
+        if (b.location?.trim()) locs.add(b.location.trim())
+      }
+    }
+    return Array.from(locs).sort((a, b) => a.localeCompare(b))
+  }, [catalogItems])
+
+  const summary = useMemo(
+    () => calculateInventorySummary(catalogItems, nowMs),
+    [catalogItems, nowMs]
+  )
+
   const hasExpiringBatch = useCallback(
     (item: EnrichedInventoryProduct) =>
       item.batches.some((b) => {
@@ -175,6 +225,13 @@ export default function Inventory() {
     if (categoryFilter !== 'All') result = result.filter((r) => r.category === categoryFilter)
     if (typeFilter !== 'All') result = result.filter((r) => r.item_type === typeFilter)
     if (brandFilter !== 'All') result = result.filter((r) => (r.brand_name || 'Generic') === brandFilter)
+    if (locationFilter !== 'All') {
+      result = result.filter((r) =>
+        locationFilter === '__unassigned__'
+          ? r.batches.some((b) => !b.location?.trim())
+          : r.batches.some((b) => (b.location || '').trim() === locationFilter)
+      )
+    }
     if (search.trim()) {
       const s = search.trim().toLowerCase()
       result = result.filter(
@@ -182,12 +239,15 @@ export default function Inventory() {
           r.name?.toLowerCase().includes(s) ||
           r.item_code?.toLowerCase().includes(s) ||
           r.batches.some(
-            (b) => b.serial_number?.toLowerCase().includes(s) || b.lot_number?.toLowerCase().includes(s)
+            (b) =>
+              b.serial_number?.toLowerCase().includes(s) ||
+              b.lot_number?.toLowerCase().includes(s) ||
+              b.location?.toLowerCase().includes(s)
           )
       )
     }
     return result
-  }, [catalogItems, categoryFilter, typeFilter, brandFilter, search])
+  }, [catalogItems, categoryFilter, typeFilter, brandFilter, locationFilter, search])
 
   const stockCounts = useMemo(() => {
     const counts: Record<string, number> = {
@@ -221,6 +281,7 @@ export default function Inventory() {
   const hasActiveFilters =
     Boolean(search.trim()) ||
     brandFilter !== 'All' ||
+    locationFilter !== 'All' ||
     categoryFilter !== 'All' ||
     typeFilter !== 'All' ||
     stockFilter !== 'All' ||
@@ -229,10 +290,74 @@ export default function Inventory() {
   const resetFilters = () => {
     setSearch('')
     setBrandFilter('All')
+    setLocationFilter('All')
     setCategoryFilter('All')
     setTypeFilter('All')
     setStockFilter('All')
     setShowInactive(false)
+  }
+
+  const allExpanded = products.length > 0 && products.every((p) => expandedRows.has(p.id))
+  const toggleExpandAll = () => {
+    if (allExpanded) {
+      setExpandedRows(new Set())
+    } else {
+      setExpandedRows(new Set(products.map((p) => p.id)))
+    }
+  }
+
+  const handleExportCsv = () => {
+    const csv = buildInventoryCsv(
+      products,
+      (itemType) => isSerialTrackedType(itemType, taxonomy),
+      showInactive
+    )
+    const stamp = new Date().toISOString().slice(0, 10)
+    triggerCsvDownload(csv, `genoma-inventory-${stamp}.csv`)
+    addToast(`Exported ${products.length} products to CSV`)
+  }
+
+  const handleQuarantineExpired = async () => {
+    if (summary.pastExpiryBatchIds.length === 0) return
+    setQuarantiningExpired(true)
+    const { error: updErr } = await supabase
+      .from('inventory')
+      .update({
+        status: 'Expired',
+        notes: 'Marked Expired during inventory expiry review',
+        updated_at: new Date().toISOString(),
+      })
+      .in('id', summary.pastExpiryBatchIds)
+    setQuarantiningExpired(false)
+
+    if (updErr) {
+      addToast('Failed to mark expired batches', 'error')
+      return
+    }
+
+    const expiredSet = new Set(summary.pastExpiryBatchIds)
+    const movementPromises: Promise<void>[] = []
+    for (const item of catalogItems) {
+      for (const b of item.batches) {
+        if (expiredSet.has(b.id)) {
+          movementPromises.push(
+            recordInventoryMovement({
+              inventory_id: b.id,
+              product_id: item.id,
+              movement_type: 'Expired',
+              quantity_delta: -(b.quantity || 0),
+              previous_qty: b.quantity,
+              new_qty: 0,
+              from_location: b.location,
+              reason: 'Auto-marked expired from inventory review',
+            })
+          )
+        }
+      }
+    }
+    await Promise.all(movementPromises)
+    addToast(`Marked ${summary.pastExpiryBatchIds.length} expired batch(es) as Expired`)
+    void fetchInventory()
   }
 
   const handleDeleteBatch = async () => {
@@ -249,6 +374,16 @@ export default function Inventory() {
     setRemoving(false)
 
     if (!remErr) {
+      await recordInventoryMovement({
+        inventory_id: deletingBatch.id,
+        product_id: deletingBatch.product_id,
+        movement_type: 'Remove',
+        quantity_delta: -(deletingBatch.quantity || 0),
+        previous_qty: deletingBatch.quantity,
+        new_qty: 0,
+        from_location: deletingBatch.location,
+        reason: deleteReason.trim() || 'Removed from inventory',
+      })
       addToast('Batch removed from active inventory')
       setShowDeleteModal(false)
       setDeletingBatch(null)
@@ -256,6 +391,182 @@ export default function Inventory() {
       void fetchInventory()
     } else {
       addToast('Failed to remove batch', 'error')
+    }
+  }
+
+  const openAdjustModal = (product: EnrichedInventoryProduct, batch: InventoryBatch) => {
+    setAdjustTarget({ product, batch })
+    setAdjustMode('delta')
+    setAdjustValue('-1')
+    setAdjustReason('')
+  }
+
+  const handleSaveAdjust = async () => {
+    if (!adjustTarget) return
+    const { product, batch } = adjustTarget
+    const numericInput = parseInt(adjustValue, 10)
+    if (!Number.isFinite(numericInput)) {
+      addToast('Enter a valid whole number', 'error')
+      return
+    }
+    const nextQty = adjustMode === 'delta' ? (batch.quantity || 0) + numericInput : numericInput
+    if (nextQty < 0) {
+      addToast('Adjusted quantity cannot be negative', 'error')
+      return
+    }
+    const delta = nextQty - (batch.quantity || 0)
+    if (delta === 0) {
+      addToast('Quantity is unchanged', 'error')
+      return
+    }
+
+    setAdjusting(true)
+    const reasonText = adjustReason.trim() || 'Stock count adjustment'
+    const nextNotes = batch.notes ? `${batch.notes} | ${reasonText}` : reasonText
+    const { error: adjErr } = await supabase
+      .from('inventory')
+      .update({
+        quantity: nextQty,
+        notes: nextNotes,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', batch.id)
+    setAdjusting(false)
+
+    if (adjErr) {
+      addToast('Failed to update stock quantity', 'error')
+      return
+    }
+
+    await recordInventoryMovement({
+      inventory_id: batch.id,
+      product_id: product.id,
+      movement_type: 'Adjust',
+      quantity_delta: delta,
+      previous_qty: batch.quantity,
+      new_qty: nextQty,
+      from_location: batch.location,
+      reason: reasonText,
+    })
+
+    addToast(`Adjusted ${product.name} (${delta > 0 ? `+${delta}` : delta})`)
+    setAdjustTarget(null)
+    void fetchInventory()
+  }
+
+  const openTransferModal = (product: EnrichedInventoryProduct, batch: InventoryBatch) => {
+    setTransferTarget({ product, batch })
+    setTransferLocation('')
+    setTransferQty(String(batch.quantity || 1))
+    setTransferReason('')
+  }
+
+  const handleSaveTransfer = async () => {
+    if (!transferTarget) return
+    const { product, batch } = transferTarget
+    const dest = transferLocation.trim()
+    if (!dest) {
+      addToast('Destination location is required', 'error')
+      return
+    }
+    if (dest === (batch.location || '').trim()) {
+      addToast('Choose a different destination location', 'error')
+      return
+    }
+    const serialTracked = isSerialTrackedType(product.item_type, taxonomy)
+    const moveQty = serialTracked ? 1 : parseInt(transferQty, 10)
+    if (!Number.isFinite(moveQty) || moveQty <= 0 || moveQty > (batch.quantity || 0)) {
+      addToast(`Transfer quantity must be between 1 and ${batch.quantity}`, 'error')
+      return
+    }
+
+    setTransferring(true)
+    const nowIso = new Date().toISOString()
+    const reasonText = transferReason.trim() || `Transferred from ${batch.location || 'Unassigned'} to ${dest}`
+
+    try {
+      if (serialTracked || moveQty === batch.quantity) {
+        const { error: trErr } = await supabase
+          .from('inventory')
+          .update({
+            location: dest,
+            notes: batch.notes ? `${batch.notes} | Moved to ${dest}` : `Moved to ${dest}`,
+            updated_at: nowIso,
+          })
+          .eq('id', batch.id)
+        if (trErr) throw trErr
+
+        await recordInventoryMovement({
+          inventory_id: batch.id,
+          product_id: product.id,
+          movement_type: 'Transfer',
+          quantity_delta: 0,
+          previous_qty: batch.quantity,
+          new_qty: batch.quantity,
+          from_location: batch.location,
+          to_location: dest,
+          reason: reasonText,
+        })
+      } else {
+        const remainingQty = (batch.quantity || 0) - moveQty
+        const { error: decErr } = await supabase
+          .from('inventory')
+          .update({ quantity: remainingQty, updated_at: nowIso })
+          .eq('id', batch.id)
+        if (decErr) throw decErr
+
+        const { data: splitRow, error: insErr } = await supabase
+          .from('inventory')
+          .insert([
+            {
+              product_id: product.id,
+              quantity: moveQty,
+              location: dest,
+              lot_number: batch.lot_number || null,
+              expiry_date: batch.expiry_date || null,
+              status: batch.status,
+              notes: `Split from ${batch.location || 'Unassigned'}${transferReason.trim() ? ` (${transferReason.trim()})` : ''}`,
+              updated_at: nowIso,
+            },
+          ])
+          .select('id')
+          .single()
+        if (insErr) throw insErr
+
+        await Promise.all([
+          recordInventoryMovement({
+            inventory_id: batch.id,
+            product_id: product.id,
+            movement_type: 'Transfer Out',
+            quantity_delta: -moveQty,
+            previous_qty: batch.quantity,
+            new_qty: remainingQty,
+            from_location: batch.location,
+            to_location: dest,
+            reason: reasonText,
+          }),
+          recordInventoryMovement({
+            inventory_id: splitRow?.id ?? null,
+            product_id: product.id,
+            movement_type: 'Transfer In',
+            quantity_delta: moveQty,
+            previous_qty: 0,
+            new_qty: moveQty,
+            from_location: batch.location,
+            to_location: dest,
+            reason: reasonText,
+          }),
+        ])
+      }
+
+      addToast(`Transferred ${moveQty} unit(s) to ${dest}`)
+      setTransferTarget(null)
+      void fetchInventory()
+    } catch (err) {
+      console.error(err)
+      addToast('Failed to transfer stock', 'error')
+    } finally {
+      setTransferring(false)
     }
   }
 
@@ -273,6 +584,8 @@ export default function Inventory() {
     setEditingBatch(null)
     setProductSearch('')
     setShowDropdown(false)
+    setSerialMode('single')
+    setBulkSerials('')
     setForm({
       product_id: product ? product.id : '',
       quantity: '1',
@@ -288,6 +601,8 @@ export default function Inventory() {
   const openEditBatch = (p: EnrichedInventoryProduct, batch: InventoryBatch) => {
     setSelectedProduct(p)
     setEditingBatch(batch)
+    setSerialMode('single')
+    setBulkSerials('')
     setForm({
       product_id: p.id,
       quantity: String(batch.quantity),
@@ -306,6 +621,74 @@ export default function Inventory() {
       return
     }
 
+    const serialTracked = isSerialTrackedType(selectedProduct?.item_type, taxonomy)
+
+    // Bulk multi-serial receive mode
+    if (!editingBatch && serialTracked && serialMode === 'bulk') {
+      const serials = parseSerialList(bulkSerials)
+      if (serials.length === 0) {
+        addToast('Enter at least one Serial Number', 'error')
+        return
+      }
+      setSubmitting(true)
+      try {
+        const { data: existingSN } = await supabase
+          .from('inventory')
+          .select('serial_number')
+          .in('serial_number', serials)
+        if (existingSN && existingSN.length > 0) {
+          const dupes = existingSN
+            .map((r: { serial_number?: string | null }) => r.serial_number)
+            .filter(Boolean)
+            .slice(0, 3)
+            .join(', ')
+          addToast(`Duplicate serial number(s) already in system: ${dupes}`, 'error')
+          return
+        }
+
+        const nowIso = new Date().toISOString()
+        const rows = serials.map((sn) => ({
+          product_id: form.product_id,
+          quantity: 1,
+          location: form.location || null,
+          status: form.status,
+          serial_number: sn,
+          updated_at: nowIso,
+        }))
+
+        const { data: insertedRows, error: bulkErr } = await supabase
+          .from('inventory')
+          .insert(rows)
+          .select('id, serial_number')
+        if (bulkErr) throw bulkErr
+
+        await Promise.all(
+          (insertedRows || []).map((row: { id: string; serial_number?: string | null }) =>
+            recordInventoryMovement({
+              inventory_id: row.id,
+              product_id: form.product_id,
+              movement_type: 'Receive',
+              quantity_delta: 1,
+              previous_qty: 0,
+              new_qty: 1,
+              to_location: form.location || null,
+              reason: `Bulk received SN ${row.serial_number || ''}`,
+            })
+          )
+        )
+
+        addToast(`Received ${serials.length} serialized units successfully`)
+        setShowModal(false)
+        void fetchInventory()
+      } catch (err) {
+        console.error(err)
+        addToast('Failed to save bulk serials to inventory', 'error')
+      } finally {
+        setSubmitting(false)
+      }
+      return
+    }
+
     const parsedQty = parseInt(form.quantity, 10)
     if (!Number.isFinite(parsedQty) || (editingBatch ? parsedQty < 0 : parsedQty <= 0)) {
       addToast(
@@ -315,9 +698,10 @@ export default function Inventory() {
       return
     }
 
+    const finalQty = serialTracked ? 1 : parsedQty
     const body: Record<string, unknown> = {
       product_id: form.product_id,
-      quantity: isSerialTrackedType(selectedProduct?.item_type, taxonomy) ? 1 : parsedQty,
+      quantity: finalQty,
       location: form.location || null,
       status: form.status,
       updated_at: new Date().toISOString(),
@@ -325,7 +709,7 @@ export default function Inventory() {
 
     setSubmitting(true)
     try {
-      if (isSerialTrackedType(selectedProduct?.item_type, taxonomy)) {
+      if (serialTracked) {
         if (!form.serial_number?.trim()) {
           addToast('Serial Number is required', 'error')
           return
@@ -364,11 +748,38 @@ export default function Inventory() {
         body.expiry_date = form.expiry_date || null
       }
 
-      const { error: saveErr } = editingBatch
-        ? await supabase.from('inventory').update(body).eq('id', editingBatch.id)
-        : await supabase.from('inventory').insert(body)
-
-      if (saveErr) throw saveErr
+      if (editingBatch) {
+        const { error: saveErr } = await supabase.from('inventory').update(body).eq('id', editingBatch.id)
+        if (saveErr) throw saveErr
+        await recordInventoryMovement({
+          inventory_id: editingBatch.id,
+          product_id: form.product_id,
+          movement_type: 'Edit',
+          quantity_delta: finalQty - (editingBatch.quantity || 0),
+          previous_qty: editingBatch.quantity,
+          new_qty: finalQty,
+          from_location: editingBatch.location,
+          to_location: form.location || null,
+          reason: 'Batch edited',
+        })
+      } else {
+        const { data: insertedRow, error: saveErr } = await supabase
+          .from('inventory')
+          .insert(body)
+          .select('id')
+          .single()
+        if (saveErr) throw saveErr
+        await recordInventoryMovement({
+          inventory_id: insertedRow?.id ?? null,
+          product_id: form.product_id,
+          movement_type: 'Receive',
+          quantity_delta: finalQty,
+          previous_qty: 0,
+          new_qty: finalQty,
+          to_location: form.location || null,
+          reason: 'Stock received',
+        })
+      }
 
       addToast(`Batch ${editingBatch ? 'updated' : 'received'} successfully`)
       setShowModal(false)
@@ -397,11 +808,123 @@ export default function Inventory() {
             <h1>Inventory Management</h1>
             <p>Track stock levels, shipments, lots, and serial numbers in real time</p>
           </div>
-          <button type="button" className="btn btn-primary" onClick={() => openReceiveStock(null)}>
-            <Plus size={18} /> Receive Stock
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-sm)', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={toggleExpandAll}
+              disabled={products.length === 0}
+              title={allExpanded ? 'Collapse all products' : 'Expand all products'}
+            >
+              <ChevronsUpDown size={16} /> {allExpanded ? 'Collapse All' : 'Expand All'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={handleExportCsv}
+              disabled={products.length === 0}
+              title="Export filtered inventory to CSV"
+            >
+              <Download size={16} /> Export CSV
+            </button>
+            <button type="button" className="btn btn-primary" onClick={() => openReceiveStock(null)}>
+              <Plus size={18} /> Receive Stock
+            </button>
+          </div>
         </div>
       </div>
+
+      {!loading && (
+        <div className="inventory-kpi-grid">
+          <button
+            type="button"
+            className={`inventory-kpi-card ${stockFilter === 'All' ? 'active' : ''}`}
+            onClick={() => setStockFilter('All')}
+          >
+            <span className="inventory-kpi-label">Stock Valuation</span>
+            <span className="inventory-kpi-value" style={{ color: 'var(--primary-700)' }}>
+              EGP {summary.totalValuationEgp.toLocaleString()}
+            </span>
+            <span className="inventory-kpi-sub">
+              {summary.totalAvailableUnits.toLocaleString()} units across {catalogItems.length} SKUs
+            </span>
+          </button>
+
+          <button
+            type="button"
+            className={`inventory-kpi-card ${stockFilter === 'ok' ? 'active' : ''}`}
+            onClick={() => setStockFilter(stockFilter === 'ok' ? 'All' : 'ok')}
+          >
+            <span className="inventory-kpi-label">Healthy SKUs</span>
+            <span className="inventory-kpi-value" style={{ color: 'var(--status-success)' }}>
+              {summary.healthyCount}
+            </span>
+            <span className="inventory-kpi-sub">Above reorder level</span>
+          </button>
+
+          <button
+            type="button"
+            className={`inventory-kpi-card ${stockFilter === 'low' ? 'active' : ''}`}
+            onClick={() => setStockFilter(stockFilter === 'low' ? 'All' : 'low')}
+          >
+            <span className="inventory-kpi-label">Low Stock</span>
+            <span className="inventory-kpi-value" style={{ color: 'var(--status-warning)' }}>
+              {summary.lowCount}
+            </span>
+            <span className="inventory-kpi-sub">Below minimum threshold</span>
+          </button>
+
+          <button
+            type="button"
+            className={`inventory-kpi-card ${stockFilter === 'out' ? 'active' : ''}`}
+            onClick={() => setStockFilter(stockFilter === 'out' ? 'All' : 'out')}
+          >
+            <span className="inventory-kpi-label">Out of Stock</span>
+            <span className="inventory-kpi-value" style={{ color: 'var(--status-danger)' }}>
+              {summary.outCount}
+            </span>
+            <span className="inventory-kpi-sub">Zero available stock</span>
+          </button>
+
+          <button
+            type="button"
+            className={`inventory-kpi-card ${stockFilter === 'expiring' ? 'active' : ''}`}
+            onClick={() => setStockFilter(stockFilter === 'expiring' ? 'All' : 'expiring')}
+          >
+            <span className="inventory-kpi-label">Expiring ≤30d</span>
+            <span className="inventory-kpi-value" style={{ color: '#ea580c' }}>
+              {summary.expiringProductCount}
+            </span>
+            <span className="inventory-kpi-sub">
+              {summary.pastExpiryBatchIds.length > 0
+                ? `${summary.pastExpiryBatchIds.length} past expiry`
+                : 'Active near-expiry lots'}
+            </span>
+          </button>
+        </div>
+      )}
+
+      {summary.pastExpiryBatchIds.length > 0 && (
+        <div className="inventory-expiry-banner">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <AlertTriangle size={16} style={{ color: 'var(--status-danger)', flexShrink: 0 }} />
+            <span>
+              <strong>{summary.pastExpiryBatchIds.length}</strong> available{' '}
+              {summary.pastExpiryBatchIds.length === 1 ? 'batch has' : 'batches have'} passed expiry and
+              should not be invoiced.
+            </span>
+          </div>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            style={{ borderColor: 'rgba(239,68,68,0.4)', color: 'var(--status-danger)' }}
+            disabled={quarantiningExpired}
+            onClick={() => void handleQuarantineExpired()}
+          >
+            {quarantiningExpired ? 'Updating...' : 'Mark All as Expired'}
+          </button>
+        </div>
+      )}
 
       {error && (
         <div className="error-banner">
@@ -416,7 +939,7 @@ export default function Inventory() {
       <div className="catalog-filter-panel">
         <div className="catalog-filter-top">
           <SearchInput
-            placeholder="Search products, code, lot #, or serial #..."
+            placeholder="Search products, code, lot #, serial #, or location..."
             ariaLabel="Search inventory"
             value={search}
             onChange={setSearch}
@@ -426,13 +949,29 @@ export default function Inventory() {
           <select
             className="form-input"
             aria-label="Filter by brand"
-            style={{ width: 'auto', minWidth: 170, padding: '8px 34px 8px 12px', fontSize: '0.85rem' }}
+            style={{ width: 'auto', minWidth: 160, padding: '8px 34px 8px 12px', fontSize: '0.85rem' }}
             value={brandFilter}
             onChange={(e) => setBrandFilter(e.target.value)}
           >
             {availableBrands.map((b) => (
               <option key={b} value={b}>
                 {b === 'All' ? 'All Brands' : b}
+              </option>
+            ))}
+          </select>
+
+          <select
+            className="form-input"
+            aria-label="Filter by storage location"
+            style={{ width: 'auto', minWidth: 165, padding: '8px 34px 8px 12px', fontSize: '0.85rem' }}
+            value={locationFilter}
+            onChange={(e) => setLocationFilter(e.target.value)}
+          >
+            <option value="All">All Locations</option>
+            <option value="__unassigned__">Unassigned Location</option>
+            {warehouseLocations.map((loc) => (
+              <option key={loc} value={loc}>
+                {loc}
               </option>
             ))}
           </select>
@@ -761,12 +1300,20 @@ export default function Inventory() {
                         <td colSpan={8} className="inventory-subrow-cell">
                           {(() => {
                             const serialTracked = isSerialTrackedType(p.item_type, taxonomy)
-                            const activeBatches = showInactive
+                            const statusFilteredBatches = showInactive
                               ? p.batches
                               : p.batches.filter(
                                   (b) => !['Quarantined', 'Expired', 'Removed', 'Sold'].includes(b.status)
                                 )
-                            const hiddenCount = p.batches.length - activeBatches.length
+                            const activeBatches =
+                              locationFilter === 'All'
+                                ? statusFilteredBatches
+                                : statusFilteredBatches.filter((b) =>
+                                    locationFilter === '__unassigned__'
+                                      ? !b.location?.trim()
+                                      : (b.location || '').trim() === locationFilter
+                                  )
+                            const hiddenCount = p.batches.length - statusFilteredBatches.length
                             const visibleUnits = activeBatches
                               .filter((b) => b.status === 'Available')
                               .reduce((sum, b) => sum + (b.quantity || 0), 0)
@@ -959,7 +1506,55 @@ export default function Inventory() {
                                                 {batch.notes || '—'}
                                               </td>
                                               <td style={{ textAlign: 'right' }}>
-                                                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}>
+                                                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 2 }}>
+                                                  {!serialTracked && batch.status === 'Available' && (
+                                                    <button
+                                                      type="button"
+                                                      className="btn-icon"
+                                                      onClick={() => openAdjustModal(p, batch)}
+                                                      style={{ padding: 5 }}
+                                                      title="Quick adjust quantity (+/-)"
+                                                      aria-label="Quick adjust batch quantity"
+                                                    >
+                                                      <SlidersHorizontal size={14} />
+                                                    </button>
+                                                  )}
+                                                  {batch.status === 'Available' && (
+                                                    <button
+                                                      type="button"
+                                                      className="btn-icon"
+                                                      onClick={() => openTransferModal(p, batch)}
+                                                      style={{ padding: 5 }}
+                                                      title="Transfer location / split batch"
+                                                      aria-label="Transfer batch location"
+                                                    >
+                                                      <ArrowRightLeft size={14} />
+                                                    </button>
+                                                  )}
+                                                  <button
+                                                    type="button"
+                                                    className="btn-icon"
+                                                    onClick={() =>
+                                                      downloadInventoryLabelPDF({
+                                                        productName: p.name,
+                                                        itemCode: p.item_code,
+                                                        brandName: p.brand_name,
+                                                        isSerial: serialTracked,
+                                                        trackingCode: serialTracked
+                                                          ? batch.serial_number || 'N/A'
+                                                          : batch.lot_number || 'N/A',
+                                                        quantity: batch.quantity,
+                                                        location: batch.location,
+                                                        expiryDate: batch.expiry_date,
+                                                        storageConditions: p.storage_conditions,
+                                                      })
+                                                    }
+                                                    style={{ padding: 5 }}
+                                                    title="Print barcode label PDF"
+                                                    aria-label="Print barcode label PDF"
+                                                  >
+                                                    <Printer size={14} />
+                                                  </button>
                                                   <button
                                                     type="button"
                                                     className="btn-icon"
@@ -1157,21 +1752,73 @@ export default function Inventory() {
                 <label>Storage Location</label>
                 <input
                   className="form-input"
+                  list="warehouse-locations-list"
                   placeholder="e.g. Fridge A, Shelf 3"
                   value={form.location}
                   onChange={(e) => setForm({ ...form, location: e.target.value })}
                 />
+                <datalist id="warehouse-locations-list">
+                  {warehouseLocations.map((loc) => (
+                    <option key={loc} value={loc} />
+                  ))}
+                </datalist>
               </div>
 
               {isSerialTrackedType(selectedProduct.item_type, taxonomy) ? (
                 <div className="form-group">
-                  <label>Serial Number (Critical) *</label>
-                  <input
-                    className="form-input"
-                    placeholder="Scan or type SN..."
-                    value={form.serial_number}
-                    onChange={(e) => setForm({ ...form, serial_number: e.target.value })}
-                  />
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: 8,
+                      marginBottom: 6,
+                    }}
+                  >
+                    <label style={{ margin: 0 }}>
+                      {serialMode === 'bulk' ? 'Serial Numbers (Comma or Line Separated) *' : 'Serial Number (Critical) *'}
+                    </label>
+                    {!editingBatch && (
+                      <div className="catalog-segmented" role="group" aria-label="Serial entry mode">
+                        <button
+                          type="button"
+                          className={`catalog-seg-btn ${serialMode === 'single' ? 'active' : ''}`}
+                          onClick={() => setSerialMode('single')}
+                        >
+                          Single
+                        </button>
+                        <button
+                          type="button"
+                          className={`catalog-seg-btn ${serialMode === 'bulk' ? 'active' : ''}`}
+                          onClick={() => setSerialMode('bulk')}
+                        >
+                          Bulk Paste
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {!editingBatch && serialMode === 'bulk' ? (
+                    <>
+                      <textarea
+                        className="form-input"
+                        rows={4}
+                        placeholder="SN-2026-001&#10;SN-2026-002&#10;SN-2026-003"
+                        value={bulkSerials}
+                        onChange={(e) => setBulkSerials(e.target.value)}
+                      />
+                      <div style={{ fontSize: '0.75rem', color: 'var(--text-tertiary)', marginTop: 4 }}>
+                        {parseSerialList(bulkSerials).length} unique serial(s) detected (1 unit created per serial).
+                      </div>
+                    </>
+                  ) : (
+                    <input
+                      className="form-input"
+                      placeholder="Scan or type SN..."
+                      value={form.serial_number}
+                      onChange={(e) => setForm({ ...form, serial_number: e.target.value })}
+                    />
+                  )}
                 </div>
               ) : (
                 <div className="form-row">
@@ -1293,6 +1940,194 @@ export default function Inventory() {
             {removing ? 'Removing...' : 'Confirm Remove'}
           </button>
         </div>
+      </Modal>
+
+      {/* Quick Stock Adjustment Modal */}
+      <Modal
+        isOpen={Boolean(adjustTarget)}
+        onClose={() => setAdjustTarget(null)}
+        title="Quick Stock Adjustment"
+      >
+        {adjustTarget && (
+          <>
+            <div className="modal-body">
+              <div
+                style={{
+                  padding: 'var(--space-sm) var(--space-md)',
+                  background: 'var(--bg-secondary)',
+                  borderRadius: 'var(--radius-md)',
+                  marginBottom: 'var(--space-md)',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                }}
+              >
+                <div>
+                  <div style={{ fontWeight: 600, fontSize: '0.9rem' }}>{adjustTarget.product.name}</div>
+                  <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.75rem', color: 'var(--text-tertiary)' }}>
+                    LOT: {adjustTarget.batch.lot_number || 'N/A'}
+                  </div>
+                </div>
+                <div style={{ textAlign: 'right' }}>
+                  <div style={{ fontSize: '0.7rem', color: 'var(--text-tertiary)', textTransform: 'uppercase' }}>
+                    Current Qty
+                  </div>
+                  <div style={{ fontSize: '1.15rem', fontWeight: 800 }}>{adjustTarget.batch.quantity}</div>
+                </div>
+              </div>
+
+              <div className="form-row">
+                <div className="form-group">
+                  <label>Adjustment Mode</label>
+                  <select
+                    className="form-input"
+                    value={adjustMode}
+                    onChange={(e) => {
+                      const mode = e.target.value as 'delta' | 'set'
+                      setAdjustMode(mode)
+                      setAdjustValue(mode === 'delta' ? '-1' : String(adjustTarget.batch.quantity))
+                    }}
+                  >
+                    <option value="delta">Add / Subtract (+/-)</option>
+                    <option value="set">Set Exact Count</option>
+                  </select>
+                </div>
+                <div className="form-group">
+                  <label>{adjustMode === 'delta' ? 'Change (+/-)' : 'New Quantity'}</label>
+                  <input
+                    className="form-input"
+                    type="number"
+                    value={adjustValue}
+                    onChange={(e) => setAdjustValue(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 'var(--space-md)' }}>
+                {['Damaged / Broken', 'QC Sample Used', 'Physical Count Correction', 'Internal Demo'].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    className={`filter-chip ${adjustReason === preset ? 'active' : ''}`}
+                    onClick={() => setAdjustReason(preset)}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+
+              <div className="form-group">
+                <label>Reason / Audit Note</label>
+                <input
+                  className="form-input"
+                  placeholder="Optional reason for ledger..."
+                  value={adjustReason}
+                  onChange={(e) => setAdjustReason(e.target.value)}
+                />
+              </div>
+            </div>
+            <div className="modal-footer">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setAdjustTarget(null)}
+                disabled={adjusting}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => void handleSaveAdjust()}
+                disabled={adjusting}
+              >
+                {adjusting ? 'Updating...' : 'Apply Adjustment'}
+              </button>
+            </div>
+          </>
+        )}
+      </Modal>
+
+      {/* Location Transfer / Split Batch Modal */}
+      <Modal
+        isOpen={Boolean(transferTarget)}
+        onClose={() => setTransferTarget(null)}
+        title="Transfer Storage Location"
+      >
+        {transferTarget && (
+          <>
+            <div className="modal-body">
+              <div
+                style={{
+                  padding: 'var(--space-sm) var(--space-md)',
+                  background: 'var(--bg-secondary)',
+                  borderRadius: 'var(--radius-md)',
+                  marginBottom: 'var(--space-md)',
+                }}
+              >
+                <div style={{ fontWeight: 600, fontSize: '0.9rem' }}>{transferTarget.product.name}</div>
+                <div style={{ fontSize: '0.8rem', color: 'var(--text-tertiary)', marginTop: 2 }}>
+                  Current Location: <strong>{transferTarget.batch.location || 'Unassigned'}</strong> · Available Qty:{' '}
+                  <strong>{transferTarget.batch.quantity}</strong>
+                </div>
+              </div>
+
+              <div className="form-row">
+                <div className="form-group">
+                  <label>Destination Location *</label>
+                  <input
+                    className="form-input"
+                    list="warehouse-locations-list"
+                    placeholder="e.g. Freezer -20°C, Lab Bench 2"
+                    value={transferLocation}
+                    onChange={(e) => setTransferLocation(e.target.value)}
+                  />
+                </div>
+                {!isSerialTrackedType(transferTarget.product.item_type, taxonomy) && (
+                  <div className="form-group">
+                    <label>Quantity to Move (max {transferTarget.batch.quantity})</label>
+                    <input
+                      className="form-input"
+                      type="number"
+                      min="1"
+                      max={transferTarget.batch.quantity}
+                      value={transferQty}
+                      onChange={(e) => setTransferQty(e.target.value)}
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="form-group">
+                <label>Transfer Note (Optional)</label>
+                <input
+                  className="form-input"
+                  placeholder="e.g. Moved to cold storage after QC check"
+                  value={transferReason}
+                  onChange={(e) => setTransferReason(e.target.value)}
+                />
+              </div>
+            </div>
+            <div className="modal-footer">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setTransferTarget(null)}
+                disabled={transferring}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => void handleSaveTransfer()}
+                disabled={!transferLocation.trim() || transferring}
+              >
+                {transferring ? 'Transferring...' : 'Confirm Transfer'}
+              </button>
+            </div>
+          </>
+        )}
       </Modal>
     </div>
   )

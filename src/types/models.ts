@@ -21,6 +21,7 @@ export type ItemType =
 
 export type InventoryStatus =
   | 'Available'
+  | 'Reserved'
   | 'In Use'
   | 'Sold'
   | 'Quarantined'
@@ -88,8 +89,29 @@ export interface InventoryBatch {
   status: InventoryStatus | string
   sold_to_client?: string | null
   sold_date?: string | null
+  cost_price?: number | null
+  supplier?: string | null
+  po_number?: string | null
+  next_calibration_date?: string | null
+  loaned_to_client?: string | null
+  loan_return_date?: string | null
   notes?: string | null
   updated_at?: string | null
+}
+
+export interface InventoryMovement {
+  id: string
+  inventory_id?: string | null
+  product_id: string
+  movement_type: string
+  quantity_delta: number
+  previous_qty?: number | null
+  new_qty?: number | null
+  from_location?: string | null
+  to_location?: string | null
+  reason?: string | null
+  reference_number?: string | null
+  created_at: string
 }
 
 export interface Client {
